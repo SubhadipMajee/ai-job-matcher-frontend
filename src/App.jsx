@@ -17,7 +17,27 @@ if (envApi && envApi.includes("0oc7")) {
 
 const API = envApi || (isLocal ? "/api" : "https://ai-job-matcher-api.onrender.com");
 
+let onUnauthorizedHandler = null;
+export function setUnauthorizedHandler(fn) {
+  onUnauthorizedHandler = fn;
+}
+
 async function apiReq(method, path, data = null, customHeaders = {}, retries = 2) {
+  const headers = { ...customHeaders };
+
+  if (!headers.Authorization) {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session?.access_token) {
+      if (onUnauthorizedHandler) {
+        onUnauthorizedHandler("Please sign in to access this feature.");
+      }
+      const err = new Error("Authentication required");
+      err.response = { status: 401, data: { detail: "Authentication required" } };
+      throw err;
+    }
+    headers.Authorization = `Bearer ${session.access_token}`;
+  }
+
   const targetUrls = isLocal ? ["/api", "http://127.0.0.1:8000", "https://ai-job-matcher-api.onrender.com"] : [API];
 
   let lastError;
@@ -28,12 +48,18 @@ async function apiReq(method, path, data = null, customHeaders = {}, retries = 2
           method,
           url: `${baseUrl}${path}`,
           data,
-          headers: customHeaders,
+          headers,
           timeout: 120000,
         });
       } catch (err) {
         lastError = err;
         const status = err.response?.status;
+        if (status === 401) {
+          if (onUnauthorizedHandler) {
+            onUnauthorizedHandler("Your session has expired. Please sign in again.");
+          }
+          throw err;
+        }
         const isGatewayError = status === 502 || status === 503 || status === 504;
         if (err.response && !isGatewayError) {
           throw err;
@@ -97,6 +123,8 @@ export default function App() {
   // User Auth State
   const [session, setSession] = useState(null);
   const [user, setUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
 
   // Job Search State
@@ -134,27 +162,83 @@ export default function App() {
   const setErr = (k, msg) => setActionErrors(p => ({ ...p, [k]: msg }));
   const clearErr = (k) => setActionErrors(p => { const next = { ...p }; delete next[k]; return next; });
 
-  // Load Auth Session
+  const clearWorkspaceState = () => {
+    setActiveTab("find");
+    setFile(null);
+    setResumeText("");
+    setResumeSkills([]);
+    setJobs([]);
+    setResults({});
+    setExpanded({});
+    setBusy({});
+    setActionErrors({});
+    setCardTab({});
+    setTailorFile(null);
+    setTailorJD("");
+    setTailorResumeText("");
+    setTailorResult("");
+    setDiffData(null);
+    setActiveApplyPack(null);
+    setServerStatus("");
+    setActivePipelineCount(0);
+  };
+
+  const handleLogout = async () => {
+    try {
+      await supabase.auth.signOut();
+    } catch (_) {
+      // Ignore signOut network errors and clear local session state anyway
+    }
+    setSession(null);
+    setUser(null);
+    setAuthError(null);
+    clearWorkspaceState();
+  };
+
+  // Load Auth Session & Register Unauthorized Handler
   useEffect(() => {
+    setUnauthorizedHandler(async (msg) => {
+      try {
+        await supabase.auth.signOut();
+      } catch (_) {}
+      setSession(null);
+      setUser(null);
+      setAuthError(msg || "Your session has expired. Please sign in again.");
+      clearWorkspaceState();
+    });
+
     if (window.location.hash.includes("otp_expired")) {
       window.history.replaceState(null, "", window.location.pathname);
+      setAuthError("Your login link has expired. Please request a new one or sign in.");
       setShowAuthModal(true);
     }
 
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
       setUser(session?.user ?? null);
+      setAuthLoading(false);
+    }).catch(() => {
+      setSession(null);
+      setUser(null);
+      setAuthLoading(false);
     });
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       setSession(session);
       setUser(session?.user ?? null);
+      setAuthLoading(false);
       if (session) {
+        setAuthError(null);
         setShowAuthModal(false);
+      } else if (event === "SIGNED_OUT") {
+        clearWorkspaceState();
       }
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      setUnauthorizedHandler(null);
+      subscription.unsubscribe();
+    };
   }, []);
 
   // Fetch Saved Resume & Active Pipeline Count if Logged In
@@ -465,6 +549,37 @@ export default function App() {
     .filter(s => typeof s === "number" && !isNaN(s) && s > 0);
   const highestScore = validScores.length > 0 ? Math.max(...validScores) : 0;
 
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#080C14] flex flex-col items-center justify-center gap-3 text-slate-300">
+        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center text-slate-950 font-bold text-xl shadow-lg shadow-amber-500/20 animate-pulse">
+          ✦
+        </div>
+        <div className="text-xs font-medium tracking-wider uppercase text-slate-400">
+          Verifying workspace session…
+        </div>
+      </div>
+    );
+  }
+
+  if (!session || !user) {
+    return (
+      <div className="min-h-screen bg-[#080C14] text-slate-200">
+        <AuthModal
+          isOpen={true}
+          isRequired={true}
+          initialError={authError}
+          onAuthSuccess={(s) => {
+            setSession(s);
+            setUser(s?.user ?? null);
+            setAuthError(null);
+            setShowAuthModal(false);
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell text-slate-200">
 
@@ -519,7 +634,7 @@ export default function App() {
                 )}
                 <span className="hidden md:inline text-[11px] text-slate-300 font-medium max-w-[120px] truncate">{user.user_metadata?.full_name || user.email}</span>
               </div>
-              <button onClick={() => supabase.auth.signOut()} className="text-[11px] text-slate-400 hover:text-white px-2 py-1 rounded-md hover:bg-brand-surface transition">Out</button>
+              <button onClick={handleLogout} className="text-[11px] text-slate-400 hover:text-white px-2 py-1 rounded-md hover:bg-brand-surface transition">Out</button>
             </div>
           ) : (
             <button onClick={() => setShowAuthModal(true)} className="px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500 hover:text-slate-950 transition">

@@ -19,6 +19,9 @@ export default function DigestSettings({ userEmail, resumeSkills }) {
   const fetchExisting = async () => {
     if (!userEmail) return;
     try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+
       const { data } = await supabase
         .from("digest_settings")
         .select("*")
@@ -39,6 +42,11 @@ export default function DigestSettings({ userEmail, resumeSkills }) {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) {
+      setMessage("Authentication required. Please sign in to save digest preferences.");
+      return;
+    }
     if (!email.trim() || !jobQuery.trim()) {
       alert("Please provide both email and target job role.");
       return;

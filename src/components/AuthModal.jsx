@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { supabase, isSupabaseConfigured } from "../supabase";
 
-export default function AuthModal({ isOpen = true, onClose, onAuthSuccess, onSuccess }) {
+export default function AuthModal({ isOpen = true, isRequired = false, initialError = null, onClose, onAuthSuccess, onSuccess }) {
   const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(null);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(initialError);
   const [message, setMessage] = useState(null);
 
   if (isOpen === false) return null;
@@ -81,6 +81,12 @@ export default function AuthModal({ isOpen = true, onClose, onAuthSuccess, onSuc
           password,
         });
         if (signUpError) throw signUpError;
+        if (data?.session) {
+          if (onAuthSuccess) onAuthSuccess(data.session);
+          if (onSuccess) onSuccess(data.session);
+          if (onClose) onClose();
+          return;
+        }
         setMessage("Account created! Check your email for verification or sign in now.");
         setIsSignUp(false);
       } else {
@@ -91,7 +97,7 @@ export default function AuthModal({ isOpen = true, onClose, onAuthSuccess, onSuc
         if (signInError) throw signInError;
         if (onAuthSuccess) onAuthSuccess(data.session);
         if (onSuccess) onSuccess(data.session);
-        onClose();
+        if (onClose) onClose();
       }
     } catch (err) {
       setError(err.message || "Authentication failed");
@@ -104,22 +110,26 @@ export default function AuthModal({ isOpen = true, onClose, onAuthSuccess, onSuc
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-fade-in"
+      className={`fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 animate-fade-in ${
+        isRequired ? "bg-[#080C14]/95" : "bg-black/80 backdrop-blur-md"
+      }`}
     >
-      {/* Backdrop click area */}
-      <div className="absolute inset-0" onClick={onClose} />
+      {/* Backdrop click area (disabled when auth is required) */}
+      <div className="absolute inset-0" onClick={!isRequired && onClose ? onClose : undefined} />
 
       {/* Modal Card */}
       <div className="relative w-full max-w-md max-h-[92vh] overflow-y-auto rounded-2xl bg-slate-900/95 border border-slate-800 p-5 sm:p-8 shadow-2xl backdrop-blur-xl text-slate-200">
-        {/* Close Button */}
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close"
-          className="absolute top-3.5 right-3.5 sm:top-4 sm:right-4 text-slate-400 hover:text-white text-xl p-1.5 rounded-lg hover:bg-slate-800/80 transition"
-        >
-          ✕
-        </button>
+        {/* Close Button (hidden when auth is required) */}
+        {!isRequired && onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="absolute top-3.5 right-3.5 sm:top-4 sm:right-4 text-slate-400 hover:text-white text-xl p-1.5 rounded-lg hover:bg-slate-800/80 transition"
+          >
+            ✕
+          </button>
+        )}
 
         {/* Modal Header */}
         <div className="mb-5 sm:mb-6 pr-6 sm:pr-0">
