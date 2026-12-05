@@ -1,5 +1,13 @@
-import { useState } from "react";
-import { supabase, isSupabaseConfigured } from "../supabase";
+import { useState, useEffect } from "react";
+import { supabase, isSupabaseConfigured, supabaseUrl } from "../supabase";
+
+function formatAuthError(err, fallback) {
+  const msg = err?.message || fallback;
+  if (msg === "Failed to fetch" || msg.includes("NetworkError") || msg.includes("Load failed")) {
+    return `Unable to reach authentication server (${supabaseUrl}). Please check your internet connection or verify your Supabase project is active.`;
+  }
+  return msg;
+}
 
 export default function AuthModal({ isOpen = true, isRequired = false, initialError = null, onClose, onAuthSuccess, onSuccess }) {
   const [isSignUp, setIsSignUp] = useState(false);
@@ -9,6 +17,10 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
   const [oauthLoading, setOauthLoading] = useState(null);
   const [error, setError] = useState(initialError);
   const [message, setMessage] = useState(null);
+
+  useEffect(() => {
+    setError(initialError);
+  }, [initialError]);
 
   if (isOpen === false) return null;
 
@@ -30,7 +42,7 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
       });
       if (oauthError) throw oauthError;
     } catch (err) {
-      setError(err.message || `Failed to sign in with ${provider}`);
+      setError(formatAuthError(err, `Failed to sign in with ${provider}`));
       setOauthLoading(null);
     }
   };
@@ -58,7 +70,7 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
       if (otpError) throw otpError;
       setMessage("✓ Magic login link sent! Check your email to sign in instantly without a password.");
     } catch (err) {
-      setError(err.message || "Failed to send magic link");
+      setError(formatAuthError(err, "Failed to send magic link"));
     } finally {
       setLoading(false);
     }
@@ -70,6 +82,11 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
       setError("Please set VITE_SUPABASE_ANON_KEY in your .env file to enable authentication.");
       return;
     }
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setError("Please enter a valid email address.");
+      return;
+    }
     setLoading(true);
     setError(null);
     setMessage(null);
@@ -77,7 +94,7 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
     try {
       if (isSignUp) {
         const { data, error: signUpError } = await supabase.auth.signUp({
-          email,
+          email: trimmedEmail,
           password,
         });
         if (signUpError) throw signUpError;
@@ -91,7 +108,7 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
         setIsSignUp(false);
       } else {
         const { data, error: signInError } = await supabase.auth.signInWithPassword({
-          email,
+          email: trimmedEmail,
           password,
         });
         if (signInError) throw signInError;
@@ -100,7 +117,7 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
         if (onClose) onClose();
       }
     } catch (err) {
-      setError(err.message || "Authentication failed");
+      setError(formatAuthError(err, "Authentication failed"));
     } finally {
       setLoading(false);
     }
@@ -227,6 +244,7 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
             <input
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@work.com"
@@ -242,6 +260,7 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
               type="password"
               required
               minLength={6}
+              autoComplete={isSignUp ? "new-password" : "current-password"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"

@@ -22,7 +22,7 @@ export function setUnauthorizedHandler(fn) {
   onUnauthorizedHandler = fn;
 }
 
-async function apiReq(method, path, data = null, customHeaders = {}, retries = 2) {
+async function apiReq(method, path, data = null, customHeaders = {}, retries = 4) {
   const headers = { ...customHeaders };
 
   if (!headers.Authorization) {
@@ -66,7 +66,7 @@ async function apiReq(method, path, data = null, customHeaders = {}, retries = 2
         }
         const isNetworkError = (!err.response || isGatewayError) && (err.code === "ECONNABORTED" || err.message === "Network Error" || isGatewayError);
         if (isNetworkError && attempt < retries) {
-          await new Promise((r) => setTimeout(r, 1000));
+          await new Promise((r) => setTimeout(r, isLocal ? 1000 : 3000 * attempt));
           continue;
         }
         break;
