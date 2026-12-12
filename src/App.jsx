@@ -22,7 +22,7 @@ export function setUnauthorizedHandler(fn) {
   onUnauthorizedHandler = fn;
 }
 
-async function apiReq(method, path, data = null, customHeaders = {}, retries = 4) {
+async function apiReq(method, path, data = null, customHeaders = {}, retries = 4, responseType = "json") {
   const headers = { ...customHeaders };
 
   if (!headers.Authorization) {
@@ -50,6 +50,7 @@ async function apiReq(method, path, data = null, customHeaders = {}, retries = 4
           data,
           headers,
           timeout: 120000,
+          responseType,
         });
       } catch (err) {
         lastError = err;
@@ -151,6 +152,8 @@ export default function App() {
   const [tailorLoading, setTailorLoading] = useState(false);
   const [tailorResult, setTailorResult] = useState("");
   const [diffData, setDiffData] = useState(null);
+  const [exportingFormat, setExportingFormat] = useState(null);
+  const [tailorExportError, setTailorExportError] = useState("");
 
   // Modals & Application Tracking
   const [activeApplyPack, setActiveApplyPack] = useState(null);
@@ -178,6 +181,8 @@ export default function App() {
     setTailorResumeText("");
     setTailorResult("");
     setDiffData(null);
+    setExportingFormat(null);
+    setTailorExportError("");
     setActiveApplyPack(null);
     setServerStatus("");
     setActivePipelineCount(0);
@@ -496,6 +501,7 @@ export default function App() {
     setTailorLoading(true);
     setTailorResult("");
     setDiffData(null);
+    setTailorExportError("");
     setServerStatus("waking");
     try {
       let rText = tailorResumeText || resumeText;
@@ -533,9 +539,59 @@ export default function App() {
   };
 
   const dlTxt = (text, name) => {
+    const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
-    a.download = name; a.click();
+    a.href = url;
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportResume = async (text, format, company = "", jobTitle = "") => {
+    if (!text?.trim()) {
+      throw new Error("No resume content available to export.");
+    }
+    const fd = new FormData();
+    fd.append("resume_text", text);
+    fd.append("format", format);
+    if (company) fd.append("company", company);
+    if (jobTitle) fd.append("job_title", jobTitle);
+
+    try {
+      const res = await apiReq("POST", "/export-resume", fd, {}, 4, "blob");
+      const disposition = res.headers?.["content-disposition"] || "";
+      const filenameMatch = disposition.match(/filename="?([^"]+)"?/i);
+      const filename = filenameMatch?.[1] || `Tailored_Resume.${format}`;
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      let detail = err.response?.data?.detail || err.message || "Export failed.";
+      if (err.response?.data instanceof Blob) {
+        try {
+          const parsed = JSON.parse(await err.response.data.text());
+          if (parsed?.detail) detail = parsed.detail;
+        } catch {
+          // Keep fallback error message
+        }
+      }
+      throw new Error(detail);
+    }
+  };
+
+  const handleTailorExport = async (format) => {
+    setExportingFormat(format);
+    setTailorExportError("");
+    try {
+      await handleExportResume(tailorResult, format);
+    } catch (e) {
+      setTailorExportError(e.message);
+    } finally {
+      setExportingFormat(null);
+    }
   };
 
   // User initials
@@ -1315,10 +1371,39 @@ export default function App() {
 
                 {tailorResult ? (
                   <div className="surface-card p-4 sm:p-5 shadow-xl flex flex-col gap-3.5 sm:gap-4">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
                       <h2 className="text-sm font-semibold text-white">Tailored Output</h2>
-                      <button onClick={() => dlTxt(tailorResult, "Tailored_Resume.md")} className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition">⬇ Download</button>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => handleTailorExport("pdf")}
+                          disabled={Boolean(exportingFormat)}
+                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold transition"
+                        >
+                          {exportingFormat === "pdf" ? "Exporting…" : "⬇ PDF"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTailorExport("docx")}
+                          disabled={Boolean(exportingFormat)}
+                          className="px-3 py-1.5 rounded-lg bg-brand-surface hover:bg-slate-700 disabled:opacity-50 text-amber-300 border border-brand-border text-xs font-semibold transition"
+                        >
+                          {exportingFormat === "docx" ? "Exporting…" : "⬇ DOCX"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => dlTxt(tailorResult, "Tailored_Resume.md")}
+                          className="px-2.5 py-1.5 rounded-lg bg-brand-panel hover:bg-slate-800 text-slate-300 border border-brand-border text-xs font-medium transition"
+                        >
+                          .md
+                        </button>
+                      </div>
                     </div>
+                    {tailorExportError && (
+                      <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+                        {tailorExportError}
+                      </div>
+                    )}
                     <div className="prose prose-invert max-w-none text-xs leading-relaxed overflow-y-auto max-h-[50vh] sm:max-h-[520px]" dangerouslySetInnerHTML={{ __html: renderFormattedResume(tailorResult) }} />
                   </div>
                 ) : (
@@ -1408,7 +1493,13 @@ export default function App() {
       )}
 
       {/* Apply Pack Modal */}
-      {activeApplyPack && <ApplyPackModal pack={activeApplyPack} onClose={() => setActiveApplyPack(null)} />}
+      {activeApplyPack && (
+        <ApplyPackModal
+          pack={activeApplyPack}
+          onClose={() => setActiveApplyPack(null)}
+          onExportResume={handleExportResume}
+        />
+      )}
     </div>
   );
 }

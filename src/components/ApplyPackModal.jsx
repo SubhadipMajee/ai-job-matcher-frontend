@@ -1,7 +1,9 @@
 import { useState } from "react";
 
-export default function ApplyPackModal({ pack, onClose }) {
+export default function ApplyPackModal({ pack, onClose, onExportResume }) {
   const [copiedSection, setCopiedSection] = useState(null);
+  const [exportingFormat, setExportingFormat] = useState(null);
+  const [exportError, setExportError] = useState("");
 
   if (!pack) return null;
 
@@ -19,6 +21,19 @@ export default function ApplyPackModal({ pack, onClose }) {
     link.download = filename;
     link.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleExport = async (format) => {
+    if (!onExportResume || !pack?.tailored_resume) return;
+    setExportingFormat(format);
+    setExportError("");
+    try {
+      await onExportResume(pack.tailored_resume, format, pack.company, pack.job_title);
+    } catch (err) {
+      setExportError(err.message || "Failed to export resume.");
+    } finally {
+      setExportingFormat(null);
+    }
   };
 
   return (
@@ -114,13 +129,33 @@ export default function ApplyPackModal({ pack, onClose }) {
                 <span>📄</span>
                 <span>Tailored Resume Content</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {onExportResume && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleExport("pdf")}
+                      disabled={Boolean(exportingFormat)}
+                      className="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 transition flex items-center gap-1"
+                    >
+                      {exportingFormat === "pdf" ? "Exporting…" : "⬇ PDF"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExport("docx")}
+                      disabled={Boolean(exportingFormat)}
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-amber-300 border border-slate-700 hover:border-slate-600 transition flex items-center gap-1"
+                    >
+                      {exportingFormat === "docx" ? "Exporting…" : "⬇ DOCX"}
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => handleDownload(pack.tailored_resume, `${pack.company}_Tailored_Resume.txt`)}
                   className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 hover:border-slate-600 transition flex items-center gap-1"
                 >
-                  💾 Download .txt
+                  .txt
                 </button>
                 <button
                   type="button"
@@ -131,6 +166,11 @@ export default function ApplyPackModal({ pack, onClose }) {
                 </button>
               </div>
             </div>
+            {exportError && (
+              <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+                {exportError}
+              </div>
+            )}
             <textarea
               readOnly
               rows={10}
