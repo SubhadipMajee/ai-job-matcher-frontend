@@ -8,6 +8,7 @@ import DigestSettings from "./components/DigestSettings";
 import ApplyPackModal from "./components/ApplyPackModal";
 import InterviewPrepView from "./components/InterviewPrepView";
 import { countActiveApplications, createApplication as saveTrackerApplication, listApplications as listTrackerApplications } from "./utils/trackerStorage";
+import { DEFAULT_MIN_MATCH_SCORE } from "./utils/constants";
 
 const isLocal = typeof window !== "undefined" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
 
@@ -306,7 +307,7 @@ export default function App() {
   const [location, setLocation] = useState("");
   const [jobType, setJobType] = useState("");
   const [experienceLevel, setExperienceLevel] = useState("");
-  const [minScore, setMinScore] = useState(40);
+  const [minScore, setMinScore] = useState(DEFAULT_MIN_MATCH_SCORE);
   const [loading, setLoading] = useState(false);
   const [resumeText, setResumeText] = useState("");
   const [resumeSkills, setResumeSkills] = useState([]);
@@ -1189,7 +1190,7 @@ export default function App() {
               onClick={() => { setActiveTab("find"); analyze(); }}
               disabled={isFindDisabled}
               aria-label="Quick Scan: match live jobs against your uploaded resume"
-              className="w-full text-xs font-semibold py-2 px-3 rounded-lg bg-amber-700 hover:bg-amber-800 disabled:opacity-45 disabled:cursor-not-allowed text-white border border-amber-500/40 transition flex items-center justify-center gap-1.5"
+              className="w-full text-xs font-semibold py-2 px-3 rounded-lg bg-amber-700 hover:bg-amber-800 disabled:opacity-60 disabled:cursor-not-allowed text-white border border-amber-500/40 transition flex items-center justify-center gap-1.5"
             >
               {loading ? "Scanning…" : "⚡ Quick Scan"}
             </button>
@@ -2094,9 +2095,16 @@ export default function App() {
             <div className="flex flex-col gap-4">
               <div>
                 <h1 className="text-lg sm:text-xl font-serif text-white font-medium tracking-tight">Daily Digest</h1>
-                <p className="text-xs text-slate-400 mt-0.5">Configure automated daily job alerts delivered to your inbox.</p>
+                <p className="text-xs text-slate-300 mt-0.5">Configure automated daily job alerts delivered to your inbox.</p>
               </div>
-              <DigestSettings userEmail={user?.email} resumeSkills={resumeSkills} />
+              <DigestSettings
+                userEmail={user?.email}
+                resumeSkills={resumeSkills}
+                resumeFileName={file ? file.name : resumeMeta?.name ? resumeMeta.name : resumeText ? "Cloud Resume" : ""}
+                token={session?.access_token}
+                apiPost={apiPost}
+                onGoToMatcher={() => setActiveTab("find")}
+              />
             </div>
           )}
 
