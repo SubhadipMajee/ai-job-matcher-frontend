@@ -18,6 +18,7 @@ import {
   createApplication,
   deleteApplication,
   listApplications,
+  listLocalApplications,
   updateApplication,
 } from "../utils/trackerStorage";
 
@@ -976,6 +977,8 @@ export default function KanbanTracker({
 }) {
   const [applications, setApplications] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [slowLoading, setSlowLoading] = useState(false);
+  const [offlineMode, setOfflineMode] = useState(false);
   const [fetchError, setFetchError] = useState("");
   const [storageSource, setStorageSource] = useState("api");
 
@@ -1030,21 +1033,36 @@ export default function KanbanTracker({
 
   const fetchApplications = useCallback(async () => {
     setLoading(true);
+    setSlowLoading(false);
+    setOfflineMode(false);
     setFetchError("");
+    const slowTimer = setTimeout(() => setSlowLoading(true), 5000);
     try {
       const { items, source } = await listApplications({ token, apiPost });
       setApplications(items);
       setStorageSource(source);
     } catch (err) {
+      const detail = err?.response?.data?.detail;
+      const msg = detail || err?.message || "Unable to load your applications.";
+      const isNetworkErr = !err?.response || msg === "Network Error";
       setFetchError(
-        err?.response?.data?.detail ||
-          err?.message ||
-          "Unable to load your applications. Please try again."
+        isNetworkErr
+          ? "Unable to reach the backend server. On the free tier it may take 30–60 seconds to wake up — wait a moment and click Retry, or use the offline local board."
+          : msg
       );
     } finally {
+      clearTimeout(slowTimer);
+      setSlowLoading(false);
       setLoading(false);
     }
   }, [token, apiPost]);
+
+  const handleUseOfflineBoard = () => {
+    setApplications(listLocalApplications());
+    setStorageSource("local");
+    setOfflineMode(true);
+    setFetchError("");
+  };
 
   useEffect(() => {
     fetchApplications();
@@ -1101,6 +1119,8 @@ export default function KanbanTracker({
     [token, resumeText, apiPost]
   );
 
+  const effectiveToken = offlineMode ? null : token;
+
   const handleMoveStage = async (app, targetStage) => {
     if (!app || app.stage === targetStage) return;
 
@@ -1120,7 +1140,7 @@ export default function KanbanTracker({
 
     try {
       const updated = await updateApplication({
-        token,
+        token: effectiveToken,
         apiPost,
         currentApp: app,
         updates: { stage: targetStage, stageChangedAt: nowIso },
@@ -1152,7 +1172,7 @@ export default function KanbanTracker({
       const stageChanged = formValues.stage !== current.stage;
       const nowIso = new Date().toISOString();
       const updated = await updateApplication({
-        token,
+        token: effectiveToken,
         apiPost,
         currentApp: current,
         updates: {
@@ -1172,7 +1192,7 @@ export default function KanbanTracker({
       }
     } else {
       const created = await createApplication({
-        token,
+        token: effectiveToken,
         apiPost,
         payload: formValues,
       });
@@ -1189,7 +1209,7 @@ export default function KanbanTracker({
     const previousApps = applications;
     setApplications((prev) => prev.filter((item) => item.id !== app.id));
     try {
-      await deleteApplication({ token, apiPost, app });
+      await deleteApplication({ token: effectiveToken, apiPost, app });
       setLiveAnnouncement(`Deleted ${app.title} at ${app.company}`);
     } catch (err) {
       setApplications(previousApps);
@@ -1303,20 +1323,32 @@ export default function KanbanTracker({
         </div>
       </div>
 
-      {/* Offline / Local fallback notice when signed out */}
-      {!token && (
+      {/* Offline / Local fallback notice */}
+      {(!token || offlineMode) && (
         <div className="flex items-center justify-between flex-wrap gap-2 px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs">
           <span>
-            Using browser local storage ({storageSource === "local" ? "cards persist locally" : "demo mode"}). Sign in to sync across devices.
+            {offlineMode
+              ? "Offline local mode active — changes are saved in your browser. Click Reconnect to sync with the backend."
+              : `Using browser local storage (${storageSource === "local" ? "cards persist locally" : "demo mode"}). Sign in to sync across devices.`}
           </span>
-          {onRequireAuth && (
+          {offlineMode ? (
             <button
               type="button"
-              onClick={onRequireAuth}
+              onClick={fetchApplications}
               className="px-3 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold hover:bg-amber-400 transition text-xs"
             >
-              Sign In
+              ↺ Reconnect
             </button>
+          ) : (
+            onRequireAuth && (
+              <button
+                type="button"
+                onClick={onRequireAuth}
+                className="px-3 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold hover:bg-amber-400 transition text-xs"
+              >
+                Sign In
+              </button>
+            )
           )}
         </div>
       )}
@@ -1345,17 +1377,25 @@ export default function KanbanTracker({
 
       {/* Initial Fetch Loading Skeleton */}
       {loading && (
-        <div className="kanban-board" aria-label="Loading application columns">
-          {STAGES.map((stage) => (
-            <div key={stage.id} className="kanban-column rounded-2xl bg-slate-950/70 border border-slate-800/90 p-3 space-y-3 animate-pulse">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-                <div className="h-3.5 w-24 bg-slate-800 rounded" />
-                <div className="h-5 w-7 bg-slate-800 rounded" />
-              </div>
-              <div className="h-24 bg-slate-900 rounded-xl border border-slate-800" />
-              <div className="h-24 bg-slate-900 rounded-xl border border-slate-800" />
+        <div className="flex flex-col gap-3">
+          {slowLoading && (
+            <div className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2">
+              <span className="animate-spin" aria-hidden="true">⟳</span>
+              <span>Server is waking up — this can take 30–60 seconds on the free tier…</span>
             </div>
-          ))}
+          )}
+          <div className="kanban-board" aria-label="Loading application columns">
+            {STAGES.map((stage) => (
+              <div key={stage.id} className="kanban-column rounded-2xl bg-slate-950/70 border border-slate-800/90 p-3 space-y-3 animate-pulse">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+                  <div className="h-3.5 w-24 bg-slate-800 rounded" />
+                  <div className="h-5 w-7 bg-slate-800 rounded" />
+                </div>
+                <div className="h-24 bg-slate-900 rounded-xl border border-slate-800" />
+                <div className="h-24 bg-slate-900 rounded-xl border border-slate-800" />
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -1366,13 +1406,22 @@ export default function KanbanTracker({
             <h2 className="text-sm font-semibold text-white">Could not load Application Tracker</h2>
             <p className="text-xs text-slate-300 mt-1">{fetchError}</p>
           </div>
-          <button
-            type="button"
-            onClick={fetchApplications}
-            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition flex-shrink-0"
-          >
-            ↺ Retry
-          </button>
+          <div className="flex items-center gap-2 flex-shrink-0">
+            <button
+              type="button"
+              onClick={handleUseOfflineBoard}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition"
+            >
+              Use Offline Board
+            </button>
+            <button
+              type="button"
+              onClick={fetchApplications}
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition"
+            >
+              ↺ Retry
+            </button>
+          </div>
         </div>
       )}
 

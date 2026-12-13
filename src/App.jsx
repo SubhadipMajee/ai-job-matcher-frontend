@@ -227,7 +227,7 @@ async function apiReq(method, path, data = null, customHeaders = {}, retries = 4
             const delayTimer = setTimeout(() => {
               signal?.removeEventListener("abort", onAbort);
               resolve();
-            }, isLocal ? 1000 : 3000 * attempt);
+            }, isLocal ? 1000 : 5000 * attempt);
             const onAbort = () => {
               clearTimeout(delayTimer);
               const abortErr = new Error("Request canceled");
@@ -450,7 +450,7 @@ export default function App() {
         if (cancelled) return;
         try {
           const res = await axios.get(`${baseUrl}/health`, {
-            timeout: 10000,
+            timeout: 30000,
             signal: controller.signal,
           });
           if (!cancelled && res?.status === 200 && res?.data?.status === "ok") {

@@ -114,8 +114,12 @@ function writeLocalItems(items) {
   writeJson(LOCAL_ITEMS_KEY, items);
 }
 
-export async function listApplications({ token, apiPost }) {
-  if (!token) {
+export function listLocalApplications() {
+  return readLocalItems();
+}
+
+export async function listApplications({ token, apiPost, forceLocal = false }) {
+  if (!token || forceLocal) {
     return { items: readLocalItems(), source: "local" };
   }
 
@@ -127,6 +131,7 @@ export async function listApplications({ token, apiPost }) {
   );
   const rawApps = res?.data?.applications || [];
   const normalized = rawApps.map(normalizeApplication);
+  writeLocalItems(normalized);
   return { items: normalized, source: "api" };
 }
 
