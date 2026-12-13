@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import axios from "axios";
 import { supabase } from "./supabase";
 import AuthModal from "./components/AuthModal";
@@ -7,6 +7,7 @@ import DiffViewer from "./components/DiffViewer";
 import DigestSettings from "./components/DigestSettings";
 import ApplyPackModal from "./components/ApplyPackModal";
 import InterviewPrepView from "./components/InterviewPrepView";
+import { countActiveApplications, createApplication as saveTrackerApplication, listApplications as listTrackerApplications } from "./utils/trackerStorage";
 
 const isLocal = typeof window !== "undefined" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
 
@@ -16,14 +17,159 @@ if (envApi && envApi.includes("0oc7")) {
 }
 
 const API = envApi || (isLocal ? "/api" : "https://ai-job-matcher-api.onrender.com");
+const MAX_RESUME_BYTES = 5 * 1024 * 1024;
+const MATCH_TIMEOUT_MS = 60000;
+
+function formatFileSize(bytes) {
+  if (typeof bytes !== "number" || isNaN(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatMatchError(err) {
+  const status = err?.response?.status;
+  const detail = err?.response?.data?.detail;
+  const isAborted = err?.name === "CanceledError" || err?.code === "ERR_CANCELED" || err?.code === "ECONNABORTED";
+
+  if (isAborted) {
+    return {
+      title: "Request timed out",
+      message: "The backend took longer than 60 seconds to respond. It may still be waking up on a cold start — please retry.",
+      isScannedPdf: false,
+    };
+  }
+  if (!err?.response || err?.message === "Network Error") {
+    return {
+      title: "Unable to reach the server",
+      message: "Check your internet connection or verify that the backend service is online, then try again.",
+      isScannedPdf: false,
+    };
+  }
+  if (status === 429) {
+    return {
+      title: "Rate limit reached",
+      message: "Too many requests were sent in a short time. Wait a few seconds and click Retry.",
+      isScannedPdf: false,
+    };
+  }
+  if (status === 422 && typeof detail === "string" && detail.toLowerCase().includes("scanned pdf")) {
+    return {
+      title: "Unreadable PDF",
+      message: detail,
+      isScannedPdf: true,
+    };
+  }
+  if (status >= 500) {
+    return {
+      title: "Server error",
+      message: detail || "The backend encountered an internal error while matching jobs. Please retry in a moment.",
+      isScannedPdf: false,
+    };
+  }
+  return {
+    title: "Could not load job matches",
+    message: detail || err?.message || "An unexpected error occurred while matching your resume.",
+    isScannedPdf: false,
+  };
+}
+
+const DEMO_RESUME = {
+  fileName: "Demo_Resume_Alex_Rivera.pdf",
+  fileSize: 145200,
+  targetRole: "Full Stack Developer",
+  resumeText: `Alex Rivera — Senior Full Stack Developer
+San Francisco, CA (Remote) | alex.rivera@example.com
+Skills: React, TypeScript, JavaScript, Node.js, Python, FastAPI, PostgreSQL, Docker, AWS, Tailwind CSS, REST APIs, Git
+Experience:
+- Senior Software Engineer at CloudScale (2022–Present): Built React + TypeScript dashboards and FastAPI microservices serving 250k+ monthly users; containerized services with Docker and AWS ECS.
+- Full Stack Developer at FinFlow (2020–2022): Developed Node.js and PostgreSQL billing pipelines and automated CI/CD workflows.`,
+  resumeSkills: ["React", "TypeScript", "JavaScript", "Node.js", "Python", "FastAPI", "PostgreSQL", "Docker", "AWS", "Tailwind CSS", "REST APIs", "Git"],
+  jobs: [
+    {
+      title: "Senior Full Stack Engineer",
+      company: "Nimbus Labs",
+      location: "Remote",
+      job_type: "FULLTIME",
+      experience: "4+ yrs",
+      salary: "$145,000 - $175,000 / yr",
+      date_posted: "2 days ago",
+      link: "https://example.com/jobs/nimbus-senior-fullstack",
+      score: 88,
+      matched_skills: ["React", "TypeScript", "Python", "FastAPI", "PostgreSQL", "Docker", "AWS"],
+      missing_skills: ["GraphQL"],
+      description: "Lead end-to-end feature delivery across our React/TypeScript web platform and Python FastAPI backend services deployed on AWS.",
+      qualifications: [
+        "4+ years building production React and TypeScript applications",
+        "Strong backend experience with Python/FastAPI and PostgreSQL",
+        "Hands-on experience with Docker and AWS infrastructure",
+      ],
+    },
+    {
+      title: "Full Stack Product Engineer",
+      company: "Veloce AI",
+      location: "San Francisco, CA (Hybrid)",
+      job_type: "FULLTIME",
+      experience: "3-5 yrs",
+      salary: "$135,000 - $165,000 / yr",
+      date_posted: "4 days ago",
+      link: "https://example.com/jobs/veloce-fullstack",
+      score: 75,
+      matched_skills: ["React", "TypeScript", "Node.js", "PostgreSQL", "Tailwind CSS", "REST APIs"],
+      missing_skills: ["Next.js", "Redis"],
+      description: "Build fast, AI-assisted developer workflows using React, TypeScript, Tailwind CSS, Node.js, and PostgreSQL.",
+      qualifications: [
+        "Proficiency in React, TypeScript, and modern CSS frameworks",
+        "Experience designing REST APIs with Node.js and PostgreSQL",
+      ],
+    },
+    {
+      title: "Platform Software Engineer (Python / React)",
+      company: "Orbit Systems",
+      location: "Remote",
+      job_type: "FULLTIME",
+      experience: "3+ yrs",
+      salary: "$130,000 - $155,000 / yr",
+      date_posted: "1 week ago",
+      link: "https://example.com/jobs/orbit-platform",
+      score: 64,
+      matched_skills: ["Python", "FastAPI", "React", "Docker", "Git"],
+      missing_skills: ["Kubernetes", "Terraform", "Kafka"],
+      description: "Scale internal developer tooling and deployment automation using Python, FastAPI, React, Docker, and Kubernetes.",
+      qualifications: [
+        "Solid Python backend engineering and React frontend skills",
+        "Containerization with Docker; Kubernetes or Terraform is a plus",
+      ],
+    },
+    {
+      title: "Cloud Infrastructure Engineer",
+      company: "DataForge",
+      location: "New York, NY",
+      job_type: "FULLTIME",
+      experience: "5+ yrs",
+      salary: "$150,000 - $180,000 / yr",
+      date_posted: "1 week ago",
+      link: "https://example.com/jobs/dataforge-infra",
+      score: 45,
+      matched_skills: ["AWS", "Docker", "Python"],
+      missing_skills: ["Kubernetes", "Terraform", "Go", "Prometheus"],
+      description: "Manage multi-region Kubernetes clusters, Terraform modules, and observability pipelines on AWS.",
+      qualifications: [
+        "Deep experience with Terraform, Kubernetes, and AWS networking",
+        "Scripting and automation in Python or Go",
+      ],
+    },
+  ],
+};
 
 let onUnauthorizedHandler = null;
 export function setUnauthorizedHandler(fn) {
   onUnauthorizedHandler = fn;
 }
 
-async function apiReq(method, path, data = null, customHeaders = {}, retries = 4, responseType = "json") {
+async function apiReq(method, path, data = null, customHeaders = {}, retries = 4, responseType = "json", options = {}) {
   const headers = { ...customHeaders };
+  const { signal, timeout = 120000 } = options;
 
   if (!headers.Authorization) {
     const { data: { session } } = await supabase.auth.getSession();
@@ -43,17 +189,27 @@ async function apiReq(method, path, data = null, customHeaders = {}, retries = 4
   let lastError;
   for (const baseUrl of targetUrls) {
     for (let attempt = 1; attempt <= retries; attempt++) {
+      if (signal?.aborted) {
+        const abortErr = new Error("Request canceled");
+        abortErr.name = "CanceledError";
+        abortErr.code = "ERR_CANCELED";
+        throw abortErr;
+      }
       try {
         return await axios({
           method,
           url: `${baseUrl}${path}`,
           data,
           headers,
-          timeout: 120000,
+          timeout,
           responseType,
+          signal,
         });
       } catch (err) {
         lastError = err;
+        if (signal?.aborted || err.name === "CanceledError" || err.code === "ERR_CANCELED") {
+          throw err;
+        }
         const status = err.response?.status;
         if (status === 401) {
           if (onUnauthorizedHandler) {
@@ -67,7 +223,22 @@ async function apiReq(method, path, data = null, customHeaders = {}, retries = 4
         }
         const isNetworkError = (!err.response || isGatewayError) && (err.code === "ECONNABORTED" || err.message === "Network Error" || isGatewayError);
         if (isNetworkError && attempt < retries) {
-          await new Promise((r) => setTimeout(r, isLocal ? 1000 : 3000 * attempt));
+          await new Promise((resolve, reject) => {
+            const delayTimer = setTimeout(() => {
+              signal?.removeEventListener("abort", onAbort);
+              resolve();
+            }, isLocal ? 1000 : 3000 * attempt);
+            const onAbort = () => {
+              clearTimeout(delayTimer);
+              const abortErr = new Error("Request canceled");
+              abortErr.name = "CanceledError";
+              abortErr.code = "ERR_CANCELED";
+              reject(abortErr);
+            };
+            if (signal) {
+              signal.addEventListener("abort", onAbort, { once: true });
+            }
+          });
           continue;
         }
         break;
@@ -77,7 +248,8 @@ async function apiReq(method, path, data = null, customHeaders = {}, retries = 4
   throw lastError;
 }
 
-const apiPost = (path, data, customHeaders = {}, method = "POST") => apiReq(method, path, data, customHeaders);
+const apiPost = (path, data, customHeaders = {}, method = "POST", options = {}) =>
+  apiReq(method, path, data, customHeaders, 4, "json", options);
 
 function renderFormattedResume(text) {
   if (!text) return "";
@@ -159,6 +331,13 @@ export default function App() {
   const [activeApplyPack, setActiveApplyPack] = useState(null);
   const [serverStatus, setServerStatus] = useState("");
   const [activePipelineCount, setActivePipelineCount] = useState(0);
+  const [backendHealth, setBackendHealth] = useState("checking");
+  const [resumeError, setResumeError] = useState("");
+  const [resumeMeta, setResumeMeta] = useState(null);
+  const [slowRequest, setSlowRequest] = useState(false);
+  const [matchError, setMatchError] = useState(null);
+  const fileInputRef = useRef(null);
+  const analyzeAbortRef = useRef(null);
 
   const setB = (k, v) => setBusy(p => ({ ...p, [k]: v }));
   const upd = (i, data) => setResults(p => ({ ...p, [i]: { ...p[i], ...data } }));
@@ -166,8 +345,16 @@ export default function App() {
   const clearErr = (k) => setActionErrors(p => { const next = { ...p }; delete next[k]; return next; });
 
   const clearWorkspaceState = () => {
+    if (analyzeAbortRef.current) {
+      analyzeAbortRef.current.abort();
+      analyzeAbortRef.current = null;
+    }
     setActiveTab("find");
     setFile(null);
+    setResumeMeta(null);
+    setResumeError("");
+    setMatchError(null);
+    setSlowRequest(false);
     setResumeText("");
     setResumeSkills([]);
     setJobs([]);
@@ -186,6 +373,9 @@ export default function App() {
     setActiveApplyPack(null);
     setServerStatus("");
     setActivePipelineCount(0);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
   };
 
   const handleLogout = async () => {
@@ -243,6 +433,45 @@ export default function App() {
     return () => {
       setUnauthorizedHandler(null);
       subscription.unsubscribe();
+      if (analyzeAbortRef.current) {
+        analyzeAbortRef.current.abort();
+      }
+    };
+  }, []);
+
+  // Backend health check on load
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+
+    async function checkHealth() {
+      const targetUrls = isLocal ? ["/api", "http://127.0.0.1:8000", "https://ai-job-matcher-api.onrender.com"] : [API];
+      for (const baseUrl of targetUrls) {
+        if (cancelled) return;
+        try {
+          const res = await axios.get(`${baseUrl}/health`, {
+            timeout: 10000,
+            signal: controller.signal,
+          });
+          if (!cancelled && res?.status === 200 && res?.data?.status === "ok") {
+            setBackendHealth("online");
+            return;
+          }
+        } catch (err) {
+          if (cancelled || err?.name === "CanceledError" || err?.code === "ERR_CANCELED") {
+            return;
+          }
+        }
+      }
+      if (!cancelled) {
+        setBackendHealth("offline");
+      }
+    }
+
+    checkHealth();
+    return () => {
+      cancelled = true;
+      controller.abort();
     };
   }, []);
 
@@ -260,12 +489,12 @@ export default function App() {
         }).catch(() => {});
       }
 
-      // Sync user's real Kanban pipeline count
-      apiReq("GET", "/tracker", null, {
-        Authorization: `Bearer ${session.access_token}`
-      }).then(res => {
-        const apps = res?.data?.applications || [];
-        setActivePipelineCount(apps.length);
+      // Sync user's active Kanban pipeline count (Saved + Applied + Interviewing)
+      listTrackerApplications({
+        token: session.access_token,
+        apiPost,
+      }).then(({ items }) => {
+        setActivePipelineCount(countActiveApplications(items));
       }).catch(() => {});
     } else {
       setActivePipelineCount(0);
@@ -292,38 +521,145 @@ export default function App() {
     }
   };
 
+  const validateAndSetResumeFile = (selected) => {
+    if (!selected) return;
+    const isPdf = selected.type === "application/pdf" || selected.name.toLowerCase().endsWith(".pdf");
+    if (!isPdf) {
+      setResumeError("Only PDF files are accepted. Please upload a .pdf resume.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+    if (selected.size > MAX_RESUME_BYTES) {
+      setResumeError(`File is ${formatFileSize(selected.size)}, which exceeds the 5 MB limit.`);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+    setResumeError("");
+    setMatchError(null);
+    setFile(selected);
+    setResumeMeta({ name: selected.name, size: selected.size, isDemo: false });
+    setResumeText("");
+    setResumeSkills([]);
+  };
+
+  const handleResumeUpload = (e) => {
+    validateAndSetResumeFile(e.target.files?.[0]);
+  };
+
+  const handleResumeDrop = (e) => {
+    e.preventDefault();
+    validateAndSetResumeFile(e.dataTransfer?.files?.[0]);
+  };
+
+  const handleRemoveResume = () => {
+    setFile(null);
+    setResumeMeta(null);
+    setResumeText("");
+    setResumeSkills([]);
+    setResumeError("");
+    setMatchError(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  };
+
+  const loadDemoResume = () => {
+    setFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+    setResumeMeta({ name: DEMO_RESUME.fileName, size: DEMO_RESUME.fileSize, isDemo: true });
+    setResumeText(DEMO_RESUME.resumeText);
+    setResumeSkills(DEMO_RESUME.resumeSkills);
+    setJobRole(prev => (prev.trim() ? prev : DEMO_RESUME.targetRole));
+    setResumeError("");
+    setMatchError(null);
+    setJobs(DEMO_RESUME.jobs);
+    const demoResults = {};
+    DEMO_RESUME.jobs.forEach((j, idx) => {
+      demoResults[idx] = {
+        score: j.score,
+        matched_skills: j.matched_skills,
+        missing: j.missing_skills,
+        missing_skills: j.missing_skills,
+      };
+    });
+    setResults(demoResults);
+    setExpanded({});
+  };
+
   const analyze = async () => {
-    if (!file && !resumeText) return alert("Upload a resume PDF");
-    if (!jobRole) return alert("Enter target job role");
-    setLoading(true); setJobs([]); setResults({}); setServerStatus("waking");
+    if (!file && !resumeText) {
+      setResumeError("Please upload a resume PDF (or load the demo resume) first.");
+      return;
+    }
+    if (!jobRole.trim()) return;
+
+    if (analyzeAbortRef.current) {
+      analyzeAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    analyzeAbortRef.current = controller;
+
+    const timeoutId = setTimeout(() => {
+      controller.abort();
+    }, MATCH_TIMEOUT_MS);
+
+    const slowTimerId = setTimeout(() => {
+      setSlowRequest(true);
+    }, 8000);
+
+    setLoading(true);
+    setSlowRequest(false);
+    setMatchError(null);
+    setResumeError("");
+    setJobs([]);
+    setResults({});
+    setServerStatus("");
+
     try {
       let rText = resumeText;
       let rSkills = resumeSkills;
 
       if (file) {
-        const fd = new FormData(); fd.append("file", file);
-        const pr = await apiPost("/parse-resume", fd);
-        rText = pr.data.resume_text;
+        const fd = new FormData();
+        fd.append("file", file);
+        const pr = await apiPost("/parse-resume", fd, {}, "POST", {
+          signal: controller.signal,
+          timeout: MATCH_TIMEOUT_MS,
+        });
+        rText = pr.data?.resume_text || "";
+        if (!rText.trim()) {
+          const scannedErr = new Error("This looks like a scanned PDF. Please upload a text-based PDF.");
+          scannedErr.response = {
+            status: 422,
+            data: { detail: "This looks like a scanned PDF. Please upload a text-based PDF." },
+          };
+          throw scannedErr;
+        }
         rSkills = pr.data.resume_skills || [];
         setResumeText(rText);
         setResumeSkills(rSkills);
       }
 
-      setServerStatus("");
       const jf = new FormData();
-      jf.append("job_role", jobRole);
+      jf.append("job_role", jobRole.trim());
       jf.append("location", location);
       jf.append("job_type", jobType);
       jf.append("experience_level", experienceLevel);
       jf.append("resume_skills", JSON.stringify(rSkills || []));
-      const jr = await apiPost("/fetch-jobs", jf);
+      const jr = await apiPost("/fetch-jobs", jf, {}, "POST", {
+        signal: controller.signal,
+        timeout: MATCH_TIMEOUT_MS,
+      });
       const rawJobs = jr.data.jobs || [];
+      setBackendHealth("online");
 
-      // P0 #3: Sort results by score descending
+      // Sort results by score descending
       const sortedJobs = [...rawJobs].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
       setJobs(sortedJobs);
 
-      // P0 #1: Immediately populate score and skill overlap for every job
+      // Immediately populate score and skill overlap for every job
       const initResults = {};
       sortedJobs.forEach((j, i) => {
         initResults[i] = {
@@ -335,10 +671,27 @@ export default function App() {
       });
       setResults(initResults);
     } catch (e) {
-      setServerStatus("error");
-      alert("Error: " + (e.response?.data?.detail || e.message));
+      const formatted = formatMatchError(e);
+      if (formatted.isScannedPdf) {
+        setResumeError(formatted.message);
+        setFile(null);
+        setResumeMeta(null);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+      } else {
+        setMatchError(formatted);
+        if (!e?.response || e?.response?.status >= 502) {
+          setBackendHealth("offline");
+        }
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      clearTimeout(slowTimerId);
+      setSlowRequest(false);
+      setLoading(false);
+      if (analyzeAbortRef.current === controller) {
+        analyzeAbortRef.current = null;
+      }
     }
-    setLoading(false);
   };
 
   const matchScore = async (job, i) => {
@@ -467,29 +820,36 @@ export default function App() {
   };
 
   const trackJob = async (job, i) => {
-    if (!session?.access_token) {
-      setShowAuthModal(true);
-      return;
-    }
     setB(`tr${i}`, true);
+    clearErr(`tr${i}`);
     try {
-      await apiPost("/tracker", {
-        job_id: `${job.title}|${job.company}`.toLowerCase().replace(/\s+/g, "-"),
-        title: job.title,
-        company: job.company,
-        link: job.link || "",
-        stage: "saved"
-      }, {
-        Authorization: `Bearer ${session.access_token}`
+      const score = results[i]?.semantic?.score ?? results[i]?.score ?? job.score;
+      await saveTrackerApplication({
+        token: session?.access_token,
+        apiPost,
+        payload: {
+          title: job.title,
+          company: job.company,
+          link: job.link || "",
+          location: job.location || "",
+          salary: job.salary || "",
+          matchScore: typeof score === "number" && !Number.isNaN(score) ? Math.round(score) : null,
+          stage: "saved",
+          jobDescription: job.description || "",
+          applied_at: new Date().toISOString().slice(0, 10),
+        },
       });
-      alert(`✓ "${job.title} @ ${job.company}" added to your Kanban tracker!`);
-      setActivePipelineCount(p => p + 1);
+      upd(i, { tracked: true });
+      const { items } = await listTrackerApplications({
+        token: session?.access_token,
+        apiPost,
+      });
+      setActivePipelineCount(countActiveApplications(items));
     } catch (e) {
       if (e.response?.status === 401) {
-        alert("Your login session has expired. Please sign in again.");
         setShowAuthModal(true);
       } else {
-        alert("Failed to track job: " + (e.response?.data?.detail || e.message));
+        setErr(`tr${i}`, "Failed to save to tracker: " + (e.response?.data?.detail || e.message));
       }
     }
     setB(`tr${i}`, false);
@@ -602,8 +962,35 @@ export default function App() {
   // Compute highest match score dynamically from results
   const validScores = Object.values(results)
     .map(r => r?.semantic?.score ?? r?.score)
-    .filter(s => typeof s === "number" && !isNaN(s) && s > 0);
-  const highestScore = validScores.length > 0 ? Math.max(...validScores) : 0;
+    .filter(s => typeof s === "number" && !isNaN(s));
+  const hasTopScore = validScores.length > 0;
+  const highestScore = hasTopScore ? Math.max(...validScores) : null;
+
+  // Resume & validation derived state
+  const hasResume = Boolean(file || resumeText);
+  const hasTargetRole = Boolean(jobRole.trim());
+  const isFindDisabled = loading || !hasResume || !hasTargetRole;
+  const findDisabledReason = !hasResume && !hasTargetRole
+    ? "Upload a resume PDF and enter a target role to find matches."
+    : !hasResume
+      ? "Upload a resume PDF (or try the demo resume) to find matches."
+      : !hasTargetRole
+        ? "Enter a target job role to find matches."
+        : "";
+  const activeResumeName = file
+    ? file.name
+    : resumeMeta?.name
+      ? resumeMeta.name
+      : resumeText
+        ? "Cloud Resume"
+        : "No Resume";
+  const activeResumeSize = file
+    ? formatFileSize(file.size)
+    : resumeMeta?.size
+      ? formatFileSize(resumeMeta.size)
+      : resumeText
+        ? "Saved in cloud"
+        : "";
 
   if (authLoading) {
     return (
@@ -647,38 +1034,64 @@ export default function App() {
             ✦
           </div>
           <div className="hidden sm:flex flex-col leading-tight min-w-0">
-            <span className="text-[10px] font-semibold tracking-widest text-amber-500/80 uppercase">AI Career Co-Pilot</span>
+            <span className="text-[10px] font-semibold tracking-widest text-amber-400 uppercase">AI Career Co-Pilot</span>
             <span className="text-sm font-semibold text-white tracking-tight truncate">Job Search OS</span>
           </div>
           <span className="sm:hidden text-xs sm:text-sm font-bold text-white truncate">Job Search OS</span>
           <div className="hidden lg:block h-5 w-px bg-brand-border mx-1" />
-          <div className="hidden sm:flex items-center gap-1.5 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] sm:text-[11px] font-medium flex-shrink-0">
+          <div
+            title="Backend status"
+            aria-label={`Backend status: ${backendHealth === "online" ? "Live" : backendHealth === "checking" ? "Checking" : "Offline"}`}
+            className={`hidden sm:flex items-center gap-1.5 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full border text-[10px] sm:text-[11px] font-medium flex-shrink-0 ${
+              backendHealth === "online"
+                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                : backendHealth === "checking"
+                  ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                  : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+            }`}
+          >
             <span className="relative flex h-1.5 w-1.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500" />
+              {backendHealth === "online" && (
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+              )}
+              <span className={`relative inline-flex rounded-full h-1.5 w-1.5 ${
+                backendHealth === "online" ? "bg-emerald-500" : backendHealth === "checking" ? "bg-amber-400" : "bg-rose-500"
+              }`} />
             </span>
-            {jobs.length > 0 ? `${jobs.length} matches` : "Live"}
+            <span>
+              {backendHealth === "online"
+                ? (jobs.length > 0 ? `${jobs.length} matches` : "Live")
+                : backendHealth === "checking"
+                  ? "Checking…"
+                  : "Offline"}
+            </span>
           </div>
         </div>
 
         {/* Right */}
         <div className="flex items-center gap-1.5 sm:gap-2 lg:gap-3 flex-shrink-0">
           <div className="hidden md:flex items-center gap-2">
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-brand-surface border border-brand-border text-[11px]">
-              <span className="text-slate-400">Pipeline</span>
+            <div
+              title="Active job applications currently tracked in your Kanban pipeline"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-brand-surface border border-brand-border text-[11px] cursor-help"
+            >
+              <span className="text-slate-300">Pipeline</span>
               <span className="text-white font-bold">{activePipelineCount}</span>
-              <span className="text-sky-400 font-medium">{user ? "in flight" : "demo"}</span>
+              <span className="text-sky-300 font-medium">{user ? "in flight" : "demo"}</span>
             </div>
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-brand-surface border border-brand-border text-[11px]">
-              <span className="text-slate-400">Top</span>
-              <span className="text-emerald-400 font-bold">{highestScore > 0 ? `${highestScore}%` : "—"}</span>
+            <div
+              title="Highest match score across your current job search results"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-brand-surface border border-brand-border text-[11px] cursor-help"
+            >
+              <span className="text-slate-300">Top</span>
+              <span className="text-emerald-300 font-bold">{hasTopScore ? `${highestScore}%` : "—"}</span>
             </div>
           </div>
           <div className="hidden md:block h-5 w-px bg-brand-border" />
           {user ? (
             <div className="flex items-center gap-1.5 sm:gap-2">
               {resumeText && (
-                <button onClick={saveResumeToCloud} className="hidden sm:flex items-center gap-1 text-[11px] text-amber-400 hover:text-amber-300 px-2 py-1 rounded-md hover:bg-amber-500/10 transition" title="Sync resume">
+                <button type="button" onClick={saveResumeToCloud} className="hidden sm:flex items-center gap-1 text-[11px] text-amber-300 hover:text-amber-200 px-2 py-1 rounded-md hover:bg-amber-500/10 transition" title="Sync resume to your cloud account" aria-label="Sync resume to cloud">
                   ☁️ Sync
                 </button>
               )}
@@ -688,9 +1101,22 @@ export default function App() {
                 ) : (
                   <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-gradient-to-tr from-indigo-500 to-purple-600 flex items-center justify-center text-[9px] sm:text-[10px] font-bold text-white flex-shrink-0">{userInitials}</div>
                 )}
-                <span className="hidden md:inline text-[11px] text-slate-300 font-medium max-w-[120px] truncate">{user.user_metadata?.full_name || user.email}</span>
+                <span className="hidden md:inline text-[11px] text-slate-200 font-medium max-w-[120px] truncate">{user.user_metadata?.full_name || user.email}</span>
               </div>
-              <button onClick={handleLogout} className="text-[11px] text-slate-400 hover:text-white px-2 py-1 rounded-md hover:bg-brand-surface transition">Out</button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Sign out"
+                aria-label="Sign out"
+                className="flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-white px-2.5 py-1.5 rounded-lg hover:bg-brand-surface border border-transparent hover:border-brand-border transition whitespace-nowrap"
+              >
+                <svg aria-hidden="true" className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                  <polyline points="16 17 21 12 16 7" />
+                  <line x1="21" y1="12" x2="9" y2="12" />
+                </svg>
+                <span className="hidden sm:inline">Sign out</span>
+              </button>
             </div>
           ) : (
             <button onClick={() => setShowAuthModal(true)} className="px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500 hover:text-slate-950 transition">
@@ -705,15 +1131,21 @@ export default function App() {
         {/* Resume chip */}
         <div className="mb-4 p-3 rounded-xl bg-brand-surface border border-brand-border">
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-md bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 text-sm flex-shrink-0">📄</div>
+            <div className="w-6 h-6 rounded-md bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 text-sm flex-shrink-0" aria-hidden="true">📄</div>
             <div className="min-w-0">
-              <div className="text-[11px] font-semibold text-white truncate">{file ? file.name : resumeText ? "Cloud Resume" : "No Resume"}</div>
-              <div className="text-[10px] text-slate-400">{resumeSkills.length > 0 ? `${resumeSkills.length} skills parsed` : "Upload to start"}</div>
+              <div className="text-[11px] font-semibold text-white truncate" title={activeResumeName}>{activeResumeName}</div>
+              <div className="text-[10px] text-slate-300 truncate">
+                {resumeSkills.length > 0
+                  ? `${resumeSkills.length} skills parsed`
+                  : activeResumeSize
+                    ? `${activeResumeSize} · Ready`
+                    : "Upload to start"}
+              </div>
             </div>
           </div>
         </div>
 
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-3 mb-1.5">Workspace</div>
+        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-300 px-3 mb-1.5">Workspace</div>
 
         {[
           { id: "find",    icon: "🔍", label: "Job Matcher",    badge: jobs.length > 0 ? jobs.length : null },
@@ -731,25 +1163,37 @@ export default function App() {
         ))}
 
         <div className="flex-1" />
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-3 mb-1.5">Stats</div>
+        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-300 px-3 mb-1.5">Stats</div>
         <div className="p-3 rounded-xl bg-brand-surface border border-brand-border space-y-2">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="text-slate-400">Jobs Scored</span>
+            <span className="text-slate-300">Jobs Scored</span>
             <span className="text-white font-bold">{validScores.length}</span>
           </div>
           <div className="flex items-center justify-between text-[11px]">
-            <span className="text-slate-400">Top Match</span>
-            <span className="text-emerald-400 font-bold">{highestScore > 0 ? `${highestScore}%` : "—"}</span>
+            <span className="text-slate-300">Top Match</span>
+            <span className="text-emerald-300 font-bold" title="Highest match score from your current search results">{hasTopScore ? `${highestScore}%` : "—"}</span>
           </div>
           <div className="h-px bg-brand-border" />
-          <button
-            type="button"
-            onClick={() => { setActiveTab("find"); analyze(); }}
-            disabled={loading || (!file && !resumeText)}
-            className="w-full text-[11px] font-semibold py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 transition flex items-center justify-center gap-1"
+          <span
+            className="block"
+            title={
+              !hasResume
+                ? "Upload a resume PDF first to run a Quick Scan"
+                : !hasTargetRole
+                  ? "Enter a Target Role to run a Quick Scan"
+                  : "Run a quick job match scan using your current resume and target role"
+            }
           >
-            {loading ? "Scanning…" : "⚡ Quick Scan"}
-          </button>
+            <button
+              type="button"
+              onClick={() => { setActiveTab("find"); analyze(); }}
+              disabled={isFindDisabled}
+              aria-label="Quick Scan: match live jobs against your uploaded resume"
+              className="w-full text-xs font-semibold py-2 px-3 rounded-lg bg-amber-700 hover:bg-amber-800 disabled:opacity-45 disabled:cursor-not-allowed text-white border border-amber-500/40 transition flex items-center justify-center gap-1.5"
+            >
+              {loading ? "Scanning…" : "⚡ Quick Scan"}
+            </button>
+          </span>
         </div>
       </nav>
 
@@ -770,42 +1214,116 @@ export default function App() {
               <div className="flex items-center justify-between flex-wrap gap-2.5">
                 <div>
                   <h1 className="text-lg sm:text-xl font-serif text-white font-medium tracking-tight">Job Matcher</h1>
-                  <p className="text-xs text-slate-400 mt-0.5">Upload your resume — AI scores live openings against your skills in real time.</p>
+                  <p className="text-xs text-slate-300 mt-0.5">Upload your resume — AI scores live openings against your skills in real time.</p>
                 </div>
                 {jobs.length > 0 && (
-                  <div className="flex items-center gap-2 text-xs text-slate-400 bg-brand-surface border border-brand-border px-3 py-1.5 rounded-full font-mono">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />{jobs.length} opportunities found
+                  <div className="flex items-center gap-2 text-xs text-slate-300 bg-brand-surface border border-brand-border px-3 py-1.5 rounded-full font-mono">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" aria-hidden="true" />{jobs.length} opportunities found
                   </div>
                 )}
               </div>
 
               {/* ── Command bar form ── */}
               <div className="surface-card p-3.5 sm:p-5 shadow-xl">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 sm:gap-4 items-end">
+                <div className="matcher-filter-grid">
                   {/* Resume PDF */}
-                  <div className="sm:col-span-2 lg:col-span-2">
-                    <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5 sm:mb-2">Resume (PDF)</label>
-                    <div className="relative border border-dashed border-brand-border hover:border-amber-500/60 rounded-xl p-3 sm:p-4 flex sm:flex-col items-center justify-center gap-2 sm:gap-1 text-center cursor-pointer transition bg-brand-panel group min-h-[52px]">
-                      <input type="file" accept=".pdf" onChange={e => setFile(e.target.files[0])} className="absolute inset-0 opacity-0 cursor-pointer w-full h-full" />
-                      <div className="text-xl sm:text-2xl group-hover:scale-110 transition-transform flex-shrink-0">📄</div>
-                      <div className="text-[10px] text-slate-400 leading-tight truncate max-w-[210px] sm:max-w-none">
-                        {file ? <span className="text-amber-400 font-semibold">✓ {file.name}</span>
-                          : resumeText ? <span className="text-emerald-400 font-semibold">✓ Active Resume</span>
-                          : "Upload / Drop PDF"}
-                      </div>
+                  <div className="matcher-filter-field">
+                    <div className="matcher-filter-label-row">
+                      <label htmlFor="resume-upload" className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider whitespace-nowrap">
+                        Resume (PDF) <span className="text-amber-400" aria-hidden="true">*</span>
+                      </label>
+                    </div>
+                    <div
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={handleResumeDrop}
+                      className={`matcher-filter-control relative border border-dashed rounded-xl px-3 flex items-center justify-between gap-2 transition bg-brand-panel ${
+                        resumeError
+                          ? "border-rose-500/70"
+                          : hasResume
+                            ? "border-amber-500/60"
+                            : "border-brand-border hover:border-amber-500/60"
+                      }`}
+                    >
+                      <input
+                        ref={fileInputRef}
+                        id="resume-upload"
+                        type="file"
+                        accept=".pdf,application/pdf"
+                        onChange={handleResumeUpload}
+                        className="sr-only"
+                      />
+                      {hasResume ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            title={`${activeResumeName}${activeResumeSize ? ` (${activeResumeSize})` : ""} — Click to replace PDF`}
+                            aria-label={`Selected resume ${activeResumeName}. Click to replace PDF`}
+                            className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                          >
+                            <span className="text-base flex-shrink-0" aria-hidden="true">📄</span>
+                            <span className="min-w-0 flex-1 leading-tight">
+                              <span className="block text-xs font-semibold text-amber-300 truncate">{activeResumeName}</span>
+                              {activeResumeSize && (
+                                <span className="block text-[10px] text-slate-300 truncate">{activeResumeSize}</span>
+                              )}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleRemoveResume}
+                            aria-label="Remove uploaded resume"
+                            title="Remove resume"
+                            className="flex-shrink-0 w-6 h-6 rounded-md flex items-center justify-center text-slate-300 hover:text-white hover:bg-slate-700/80 transition text-xs"
+                          >
+                            ✕
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="w-full h-full flex items-center justify-center gap-2 text-xs text-slate-300 hover:text-white transition cursor-pointer"
+                        >
+                          <span className="text-base flex-shrink-0" aria-hidden="true">📄</span>
+                          <span className="truncate font-medium">Upload / Drop PDF</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
                   {/* Target Role */}
-                  <div className="sm:col-span-2 lg:col-span-3">
-                    <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5 sm:mb-2">Target Role *</label>
-                    <input type="text" placeholder="e.g. Full Stack Developer" value={jobRole} onChange={e => setJobRole(e.target.value)} onKeyDown={e => e.key === "Enter" && analyze()} className="w-full bg-brand-panel border border-brand-border rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white placeholder-slate-600 transition" />
+                  <div className="matcher-filter-field">
+                    <div className="matcher-filter-label-row">
+                      <label htmlFor="target-role" className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider whitespace-nowrap">
+                        Target Role <span className="text-amber-400" aria-hidden="true">*</span>
+                      </label>
+                    </div>
+                    <input
+                      id="target-role"
+                      type="text"
+                      required
+                      placeholder="e.g. Full Stack Developer"
+                      value={jobRole}
+                      onChange={e => setJobRole(e.target.value)}
+                      onKeyDown={e => e.key === "Enter" && !isFindDisabled && analyze()}
+                      className="matcher-filter-control w-full bg-brand-panel border border-brand-border rounded-xl px-3.5 text-xs sm:text-sm text-white placeholder-slate-400 transition"
+                    />
                   </div>
 
                   {/* Experience */}
-                  <div className="sm:col-span-1 lg:col-span-2">
-                    <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5 sm:mb-2">Experience</label>
-                    <select value={experienceLevel} onChange={e => setExperienceLevel(e.target.value)} className="w-full bg-brand-panel border border-brand-border rounded-xl px-3 py-2.5 text-xs text-white transition">
+                  <div className="matcher-filter-field">
+                    <div className="matcher-filter-label-row">
+                      <label htmlFor="experience-level" className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider whitespace-nowrap">
+                        Experience
+                      </label>
+                    </div>
+                    <select
+                      id="experience-level"
+                      value={experienceLevel}
+                      onChange={e => setExperienceLevel(e.target.value)}
+                      className="matcher-filter-control w-full bg-brand-panel border border-brand-border rounded-xl px-3 text-xs text-white transition"
+                    >
                       <option value="">Any Experience</option>
                       <option value="ENTRY_LEVEL">Entry Level (0-2 yrs)</option>
                       <option value="MID_LEVEL">Mid Level (3-5 yrs)</option>
@@ -816,15 +1334,35 @@ export default function App() {
                   </div>
 
                   {/* Location */}
-                  <div className="sm:col-span-1 lg:col-span-2">
-                    <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5 sm:mb-2">Location</label>
-                    <input type="text" placeholder="Remote, Bangalore…" value={location} onChange={e => setLocation(e.target.value)} className="w-full bg-brand-panel border border-brand-border rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white placeholder-slate-500 transition" />
+                  <div className="matcher-filter-field">
+                    <div className="matcher-filter-label-row">
+                      <label htmlFor="job-location" className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider whitespace-nowrap">
+                        Location
+                      </label>
+                    </div>
+                    <input
+                      id="job-location"
+                      type="text"
+                      placeholder="Remote, Bangalore…"
+                      value={location}
+                      onChange={e => setLocation(e.target.value)}
+                      className="matcher-filter-control w-full bg-brand-panel border border-brand-border rounded-xl px-3.5 text-xs sm:text-sm text-white placeholder-slate-400 transition"
+                    />
                   </div>
 
                   {/* Type */}
-                  <div className="sm:col-span-1 lg:col-span-1">
-                    <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5 sm:mb-2">Type</label>
-                    <select value={jobType} onChange={e => setJobType(e.target.value)} className="w-full bg-brand-panel border border-brand-border rounded-xl px-2 py-2.5 text-xs text-white transition">
+                  <div className="matcher-filter-field">
+                    <div className="matcher-filter-label-row">
+                      <label htmlFor="job-type" className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider whitespace-nowrap">
+                        Type
+                      </label>
+                    </div>
+                    <select
+                      id="job-type"
+                      value={jobType}
+                      onChange={e => setJobType(e.target.value)}
+                      className="matcher-filter-control w-full bg-brand-panel border border-brand-border rounded-xl px-2.5 text-xs text-white transition"
+                    >
                       <option value="">Any</option>
                       <option value="FULLTIME">Full Time</option>
                       <option value="PARTTIME">Part Time</option>
@@ -834,35 +1372,78 @@ export default function App() {
                   </div>
 
                   {/* Min Score */}
-                  <div className="sm:col-span-1 lg:col-span-1">
-                    <div className="flex items-center justify-between mb-1.5 sm:mb-2">
-                      <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Min Score</label>
-                      <span className="text-[11px] font-mono font-bold text-amber-400">{minScore}%</span>
+                  <div className="matcher-filter-field">
+                    <div className="matcher-filter-label-row">
+                      <label htmlFor="min-score" className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider whitespace-nowrap">
+                        Min Score
+                      </label>
+                      <span className="text-[11px] font-mono font-bold text-amber-300 tabular-nums whitespace-nowrap">{minScore}%</span>
                     </div>
-                    <input type="range" min="0" max="80" step="5" value={minScore} onChange={e => setMinScore(Number(e.target.value))} className="w-full accent-amber-500 cursor-pointer" />
+                    <div className="matcher-filter-control bg-brand-panel border border-brand-border rounded-xl px-3 flex items-center">
+                      <input
+                        id="min-score"
+                        type="range"
+                        min="0"
+                        max="80"
+                        step="5"
+                        value={minScore}
+                        onChange={e => setMinScore(Number(e.target.value))}
+                        aria-valuetext={`${minScore}%`}
+                        className="w-full accent-amber-500 cursor-pointer"
+                      />
+                    </div>
                   </div>
 
                   {/* Submit Button */}
-                  <div className="sm:col-span-2 lg:col-span-1">
-                    <button type="button" onClick={analyze} disabled={loading} className="w-full py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-95 disabled:opacity-50 text-slate-950 text-xs font-bold transition shadow-lg shadow-amber-500/20 flex items-center justify-center gap-1.5 whitespace-nowrap min-h-[42px]">
-                      {loading ? (
-                        <>
-                          <span className="animate-spin text-sm">⟳</span>
-                          <span>Scanning…</span>
-                        </>
-                      ) : (
-                        <>
-                          <span>Find Matches</span>
-                          <span className="text-sm font-bold">→</span>
-                        </>
-                      )}
-                    </button>
+                  <div className="matcher-filter-submit">
+                    <span className="block w-full" title={findDisabledReason || "Find matching jobs for your resume"}>
+                      <button
+                        type="button"
+                        onClick={analyze}
+                        disabled={isFindDisabled}
+                        aria-describedby={!hasResume || !hasTargetRole ? "find-matches-helper" : undefined}
+                        className="matcher-find-btn rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-amber-500 text-slate-950 text-xs font-bold transition shadow-lg shadow-amber-500/20 flex items-center justify-center gap-1.5"
+                      >
+                        {loading ? (
+                          <>
+                            <span className="animate-spin text-sm" aria-hidden="true">⟳</span>
+                            <span>Analyzing…</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>Find Matches</span>
+                            <span className="text-sm font-bold" aria-hidden="true">→</span>
+                          </>
+                        )}
+                      </button>
+                    </span>
                   </div>
+                </div>
+
+                {/* Inline Resume Validation Error */}
+                {resumeError && (
+                  <div role="alert" className="mt-3 p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-200 text-xs flex items-center justify-between gap-2">
+                    <span>⚠️ {resumeError}</span>
+                  </div>
+                )}
+
+                {/* Helper text & Privacy note */}
+                <div className="mt-3 pt-2.5 border-t border-brand-border/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 text-[11px] text-slate-300">
+                  <p className="flex items-center gap-1.5">
+                    <span aria-hidden="true">🔒</span>
+                    <span>Your resume is sent to our AI provider to score matches. Not stored unless you click Sync.</span>
+                  </p>
+                  {findDisabledReason && !loading && (
+                    <p id="find-matches-helper" className="text-amber-300 font-medium">
+                      {findDisabledReason}
+                    </p>
+                  )}
                 </div>
               </div>
 
-              {/* ── Results grid ── */}
-              {jobs.length > 0 && (
+              {/* ── Results area (aria-live) ── */}
+              <section aria-live="polite" aria-busy={loading} aria-label="Job match results" className="flex flex-col gap-4">
+              {jobs.length > 0 && !loading && (
                 <div className="flex flex-col gap-3">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <div className="flex items-center gap-2">
@@ -887,7 +1468,7 @@ export default function App() {
                       if (sc !== undefined && sc < minScore) return null;
                       const activeSubTab = cardTab[i] || "skills";
                       const scoreColor = sc === undefined
-                        ? "bg-brand-surface text-slate-500 border-brand-border"
+                        ? "bg-brand-surface text-slate-300 border-brand-border"
                         : sc >= 75 ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
                         : sc >= 50 ? "bg-amber-500/10 text-amber-300 border-amber-500/30"
                         : "bg-brand-surface text-slate-400 border-brand-border";
@@ -895,9 +1476,11 @@ export default function App() {
                       return (
                         <article key={i} className={`job-card ${isOpen ? "is-open" : ""} overflow-hidden rounded-xl border border-brand-border bg-brand-surface transition-all duration-200`}>
                           {/* P1 #7 Fix: Entire card header clickable with interactive hover state */}
-                          <div
+                          <button
+                            type="button"
                             onClick={() => setExpanded(p => ({ ...p, [i]: !p[i] }))}
-                            className="p-3.5 sm:p-4 flex items-start justify-between gap-2.5 sm:gap-3 cursor-pointer hover:bg-slate-800/40 transition-colors select-none group"
+                            aria-expanded={Boolean(isOpen)}
+                            className="w-full text-left p-3.5 sm:p-4 flex items-start justify-between gap-2.5 sm:gap-3 cursor-pointer hover:bg-slate-800/40 transition-colors select-none group"
                           >
                             <div className="flex-1 min-w-0">
                               <h3 className="text-sm font-semibold text-white group-hover:text-amber-300 transition leading-snug break-words">
@@ -940,11 +1523,11 @@ export default function App() {
                               <span className={`text-[11px] font-bold font-mono px-2.5 py-1 rounded-full border ${scoreColor}`}>
                                 {sc !== undefined ? `${sc}% Match` : "—"}
                               </span>
-                              <span className="text-slate-400 text-xs group-hover:text-white transition">
+                              <span className="text-slate-300 text-xs group-hover:text-white transition" aria-hidden="true">
                                 {isOpen ? "▲" : "▼"}
                               </span>
                             </div>
-                          </div>
+                          </button>
 
                           {/* P1 #5 & #6 Expanded card details */}
                           {isOpen && (
@@ -1014,13 +1597,31 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() => trackJob(job, i)}
-                                    disabled={busy[`tr${i}`]}
-                                    className="flex-1 sm:flex-none py-2 px-3 rounded-xl text-xs font-medium bg-brand-surface hover:bg-slate-700 text-slate-300 border border-brand-border transition flex items-center justify-center gap-1.5 disabled:opacity-50 min-h-[38px]"
+                                    disabled={busy[`tr${i}`] || r?.tracked}
+                                    title={r?.tracked ? "Saved to your Application Tracker" : "Save this job to your Application Tracker (Saved column)"}
+                                    className={`flex-1 sm:flex-none py-2 px-3 rounded-xl text-xs font-medium border transition flex items-center justify-center gap-1.5 disabled:opacity-70 min-h-[38px] ${
+                                      r?.tracked
+                                        ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                                        : "bg-brand-surface hover:bg-slate-700 text-slate-200 border-brand-border"
+                                    }`}
                                   >
-                                    {busy[`tr${i}`] ? "Saving…" : "📌 Track"}
+                                    {busy[`tr${i}`] ? "Saving…" : r?.tracked ? "✓ Saved to Tracker" : "📌 Save to Tracker"}
                                   </button>
                                 </div>
                               </div>
+
+                              {actionErrors[`tr${i}`] && (
+                                <div role="alert" className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs flex items-center justify-between gap-2">
+                                  <span>⚠️ {actionErrors[`tr${i}`]}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => trackJob(job, i)}
+                                    className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 text-[10px] font-bold"
+                                  >
+                                    ↺ Retry
+                                  </button>
+                                </div>
+                              )}
 
                               {/* P1 #9 Async Error Alert with Retry */}
                               {actionErrors[`ap${i}`] && (
@@ -1318,20 +1919,80 @@ export default function App() {
                 </div>
               )}
 
+              {/* Error state */}
+              {matchError && !loading && (
+                <div role="alert" className="surface-card p-6 sm:p-8 border border-rose-500/35 bg-rose-500/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3.5">
+                    <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-300 text-lg flex-shrink-0" aria-hidden="true">
+                      ⚠️
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-semibold text-white">{matchError.title}</h3>
+                      <p className="text-xs text-slate-300 mt-1 max-w-xl">{matchError.message}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={analyze}
+                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition flex-shrink-0"
+                  >
+                    ↺ Retry
+                  </button>
+                </div>
+              )}
+
               {/* Empty state */}
-              {jobs.length === 0 && !loading && (
-                <div className="flex flex-col items-center justify-center py-24 text-center">
-                  <div className="text-6xl mb-5">🔍</div>
+              {jobs.length === 0 && !loading && !matchError && (
+                <div className="flex flex-col items-center justify-center py-20 text-center">
+                  <div className="text-6xl mb-5" aria-hidden="true">🔍</div>
                   <h3 className="text-lg font-serif text-white mb-2">Ready to find your next role</h3>
-                  <p className="text-sm text-slate-400 max-w-md">Upload your resume PDF and enter a target role above, then hit → to score live openings against your profile.</p>
+                  <p className="text-sm text-slate-300 max-w-md">Upload your resume PDF and enter a target role above, then hit → to score live openings against your profile.</p>
+                  <button
+                    type="button"
+                    onClick={loadDemoResume}
+                    className="mt-5 px-4 py-2.5 rounded-xl bg-brand-surface hover:bg-slate-800 border border-amber-500/40 text-amber-300 hover:text-amber-200 text-xs font-semibold transition flex items-center gap-2"
+                  >
+                    <span aria-hidden="true">✨</span>
+                    <span>Try with a demo resume</span>
+                  </button>
                 </div>
               )}
+
+              {/* Loading state */}
               {loading && (
-                <div className="flex flex-col items-center justify-center py-24 text-center">
-                  <div className="text-5xl mb-5 animate-spin">⟳</div>
-                  <p className="text-slate-400 text-sm">Scanning live job listings and scoring against your skills…</p>
+                <div className="flex flex-col gap-4">
+                  <div className="surface-card p-4 sm:p-5 flex items-center gap-3.5 border border-amber-500/30 bg-amber-500/5">
+                    <span className="animate-spin text-xl text-amber-400 flex-shrink-0" aria-hidden="true">⟳</span>
+                    <div>
+                      <p className="text-sm font-medium text-white">Analyzing your resume…</p>
+                      {slowRequest ? (
+                        <p className="text-xs text-amber-300 mt-0.5">Server is waking up, this can take up to 30–60 seconds</p>
+                      ) : (
+                        <p className="text-xs text-slate-300 mt-0.5">Scanning live openings and scoring against your skills.</p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                    {[0, 1, 2, 3].map((idx) => (
+                      <div key={idx} className="surface-card p-4 space-y-3 animate-pulse" aria-hidden="true">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="space-y-2 flex-1">
+                            <div className="h-4 bg-slate-700/70 rounded w-3/4" />
+                            <div className="h-3 bg-slate-800 rounded w-1/3" />
+                          </div>
+                          <div className="h-6 w-20 bg-slate-700/60 rounded-full" />
+                        </div>
+                        <div className="flex gap-2">
+                          <div className="h-5 w-20 bg-slate-800 rounded" />
+                          <div className="h-5 w-16 bg-slate-800 rounded" />
+                          <div className="h-5 w-24 bg-slate-800 rounded" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
+              </section>
             </div>
           )}
 
@@ -1419,20 +2080,13 @@ export default function App() {
 
           {/* ── TAB 3: KANBAN ── */}
           {activeTab === "tracker" && (
-            <div className="flex flex-col gap-4">
-              <div>
-                <h1 className="text-lg sm:text-xl font-serif text-white font-medium tracking-tight">Application Tracker</h1>
-                <p className="text-xs text-slate-400 mt-0.5">Drag-and-drop Kanban board across your hiring pipeline stages.</p>
-              </div>
-              <KanbanTracker
-                token={session?.access_token}
-                apiPost={apiPost}
-                onOpenTailor={() => setActiveTab("tailor")}
-                onOpenPrep={() => setActiveTab("find")}
-                onRequireAuth={() => setShowAuthModal(true)}
-                onCountChange={setActivePipelineCount}
-              />
-            </div>
+            <KanbanTracker
+              token={session?.access_token}
+              apiPost={apiPost}
+              resumeText={resumeText}
+              onRequireAuth={() => setShowAuthModal(true)}
+              onCountChange={setActivePipelineCount}
+            />
           )}
 
           {/* ── TAB 4: DIGEST ── */}

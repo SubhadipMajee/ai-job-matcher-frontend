@@ -65,3 +65,139 @@ p {
     font-size: 16px !important;
   }
 }
+
+/* Job Matcher filter bar responsive grid */
+.matcher-filter-grid {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1.35fr)
+    minmax(0, 1.45fr)
+    minmax(0, 1.05fr)
+    minmax(0, 1.05fr)
+    minmax(0, 0.85fr)
+    minmax(108px, 1fr)
+    auto;
+  gap: 12px;
+  align-items: end;
+  width: 100%;
+}
+
+.matcher-filter-field {
+  min-width: 0;
+}
+
+.matcher-filter-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+  margin-bottom: 8px;
+}
+
+.matcher-filter-control {
+  height: 48px;
+  min-height: 48px;
+}
+
+.matcher-filter-submit {
+  display: flex;
+  align-items: flex-end;
+  min-width: 0;
+}
+
+.matcher-find-btn {
+  height: 48px;
+  min-height: 48px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding-inline: 20px;
+}
+
+@media (max-width: 1099px) {
+  .matcher-filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  .matcher-filter-submit {
+    grid-column: 1 / -1;
+  }
+
+  .matcher-find-btn {
+    width: 100%;
+  }
+}
+
+@media (max-width: 639px) {
+  .matcher-filter-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .matcher-filter-submit {
+    grid-column: 1 / -1;
+  }
+
+  .matcher-find-btn {
+    width: 100%;
+  }
+}
+
+/* Kanban Tracker viewport-locked columns & responsive horizontal scroll-snap */
+.kanban-board {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  height: calc(100vh - 196px);
+  min-height: 440px;
+  width: 100%;
+  max-width: 100%;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.kanban-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.kanban-column-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  flex-shrink: 0;
+}
+
+.kanban-column-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+@media (max-width: 1099px) {
+  .kanban-board {
+    display: flex;
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+    gap: 14px;
+    height: calc(100vh - 236px);
+    min-height: 420px;
+    padding-bottom: 8px;
+  }
+
+  .kanban-column {
+    flex: 0 0 280px;
+    width: 280px;
+    min-width: 280px;
+    scroll-snap-align: start;
+  }
+}
