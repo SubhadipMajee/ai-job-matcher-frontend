@@ -3,16 +3,50 @@ import { supabase, isSupabaseConfigured, supabaseUrl } from "../supabase";
 
 function formatAuthError(err, fallback) {
   const msg = err?.message || fallback;
-  if (msg === "Failed to fetch" || msg.includes("NetworkError") || msg.includes("Load failed")) {
-    return `Unable to reach authentication server (${supabaseUrl}). Please check your internet connection or verify your Supabase project is active.`;
+  const lower = msg.toLowerCase();
+
+  if (msg === "Failed to fetch" || lower.includes("networkerror") || lower.includes("load failed")) {
+    return `Unable to reach authentication server (${supabaseUrl}). Please check your internet connection and try again.`;
+  }
+  if (lower.includes("invalid login credentials")) {
+    return "Incorrect email or password. Please check your credentials and try again.";
+  }
+  if (lower.includes("email not confirmed")) {
+    return "Your email address is not confirmed yet. Please check your inbox for the confirmation link.";
   }
   return msg;
 }
 
-export default function AuthModal({ isOpen = true, isRequired = false, initialError = null, onClose, onAuthSuccess, onSuccess }) {
+function EyeIcon({ visible }) {
+  return visible ? (
+    <svg aria-hidden="true" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+      <line x1="1" y1="1" x2="23" y2="23" />
+    </svg>
+  ) : (
+    <svg aria-hidden="true" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+export default function AuthModal({
+  isOpen = true,
+  isRequired = false,
+  initialError = null,
+  onClose,
+  onAuthSuccess,
+  onSuccess,
+  onOpenLegal,
+  onForgotPassword,
+}) {
   const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [consentChecked, setConsentChecked] = useState(true);
   const [loading, setLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(null);
   const [error, setError] = useState(initialError);
@@ -34,7 +68,7 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
     setMessage(null);
 
     try {
-      const { data, error: oauthError } = await supabase.auth.signInWithOAuth({
+      const { error: oauthError } = await supabase.auth.signInWithOAuth({
         provider,
         options: {
           redirectTo: window.location.origin,
@@ -47,35 +81,6 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
     }
   };
 
-  const handleMagicLink = async () => {
-    if (!isSupabaseConfigured) {
-      setError("Please set VITE_SUPABASE_ANON_KEY in your .env file to enable authentication.");
-      return;
-    }
-    if (!email.trim()) {
-      setError("Please enter your email address above to receive a magic link.");
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    setMessage(null);
-
-    try {
-      const { error: otpError } = await supabase.auth.signInWithOtp({
-        email: email.trim(),
-        options: {
-          emailRedirectTo: window.location.origin,
-        },
-      });
-      if (otpError) throw otpError;
-      setMessage("✓ Magic login link sent! Check your email to sign in instantly without a password.");
-    } catch (err) {
-      setError(formatAuthError(err, "Failed to send magic link"));
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleEmailSubmit = async (e) => {
     e.preventDefault();
     if (!isSupabaseConfigured) {
@@ -85,6 +90,10 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
     const trimmedEmail = email.trim();
     if (!trimmedEmail) {
       setError("Please enter a valid email address.");
+      return;
+    }
+    if (isSignUp && !consentChecked) {
+      setError("Please agree to the Privacy Policy and Terms of Service to create an account.");
       return;
     }
     setLoading(true);
@@ -135,14 +144,14 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
       <div className="absolute inset-0" onClick={!isRequired && onClose ? onClose : undefined} />
 
       {/* Modal Card */}
-      <div className="relative w-full max-w-md max-h-[92vh] overflow-y-auto rounded-2xl bg-slate-900/95 border border-slate-800 p-5 sm:p-8 shadow-2xl backdrop-blur-xl text-slate-200">
+      <div className="relative mx-auto w-full max-w-md max-h-[92vh] overflow-y-auto rounded-2xl bg-slate-900/95 border border-slate-800 p-5 sm:p-8 shadow-2xl backdrop-blur-xl text-slate-200">
         {/* Close Button (hidden when auth is required) */}
         {!isRequired && onClose && (
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="absolute top-3.5 right-3.5 sm:top-4 sm:right-4 text-slate-400 hover:text-white text-xl p-1.5 rounded-lg hover:bg-slate-800/80 transition"
+            className="absolute top-3.5 right-3.5 sm:top-4 sm:right-4 text-slate-300 hover:text-white text-xl p-1.5 rounded-lg hover:bg-slate-800/80 transition"
           >
             ✕
           </button>
@@ -161,39 +170,38 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
           <h2 className="text-xl sm:text-2xl font-serif font-medium text-white">
             {isSignUp ? "Create your workspace account" : "Sign in to your workspace"}
           </h2>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs text-slate-300 mt-1">
             Access your cloud-synced resume, saved job opportunities, and Kanban pipeline.
           </p>
         </div>
 
         {/* Status Alerts */}
         {error && (
-          <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
-            <span>⚠️</span>
+          <div role="alert" className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-200 text-xs flex items-start gap-2">
+            <span aria-hidden="true">⚠️</span>
             <span className="flex-1">{error}</span>
           </div>
         )}
 
         {message && (
-          <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-start gap-2">
-            <span>✓</span>
+          <div role="status" className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-200 text-xs flex items-start gap-2">
+            <span aria-hidden="true">✓</span>
             <span className="flex-1">{message}</span>
           </div>
         )}
 
-        {/* OAuth Buttons Section */}
-        <div className="flex flex-col gap-2.5 mb-2">
-          {/* Google OAuth Button */}
+        {/* Google OAuth Section */}
+        <div className="flex flex-col gap-2 mb-5">
           <button
             type="button"
             onClick={() => handleOAuth("google")}
             disabled={loading || oauthLoading !== null}
-            className="w-full flex items-center justify-center gap-3 py-2.5 px-4 rounded-xl bg-slate-950 hover:bg-slate-800/90 border border-slate-700/80 hover:border-slate-600 text-white text-xs font-semibold transition active:scale-[0.99] disabled:opacity-50 shadow-sm"
+            className="w-full flex items-center justify-center gap-3 py-2.5 px-4 rounded-xl bg-slate-950 hover:bg-slate-800/90 border border-slate-600 hover:border-slate-400 text-white text-xs font-semibold transition active:scale-[0.99] disabled:opacity-50 shadow-sm min-h-[42px]"
           >
             {oauthLoading === "google" ? (
               <span className="animate-spin text-base">⟳</span>
             ) : (
-              <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24">
+              <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
                 <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
                 <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
@@ -202,35 +210,17 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
             )}
             <span>{oauthLoading === "google" ? "Connecting to Google…" : "Continue with Google"}</span>
           </button>
-
-          {/* GitHub OAuth Button */}
-          <button
-            type="button"
-            onClick={() => handleOAuth("github")}
-            disabled={loading || oauthLoading !== null}
-            className="w-full flex items-center justify-center gap-3 py-2.5 px-4 rounded-xl bg-slate-950 hover:bg-slate-800/90 border border-slate-700/80 hover:border-slate-600 text-white text-xs font-semibold transition active:scale-[0.99] disabled:opacity-50 shadow-sm"
-          >
-            {oauthLoading === "github" ? (
-              <span className="animate-spin text-base">⟳</span>
-            ) : (
-              <svg className="w-4 h-4 fill-current flex-shrink-0" viewBox="0 0 24 24">
-                <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
-              </svg>
-            )}
-            <span>{oauthLoading === "github" ? "Connecting to GitHub…" : "Continue with GitHub"}</span>
-          </button>
+          <p className="text-[11px] text-slate-300 text-center">
+            Signed up with Google? Use the Google button.
+          </p>
         </div>
-
-        <p className="text-[10px] text-slate-500 text-center mb-4">
-          Requires provider enabled in your Supabase dashboard.
-        </p>
 
         {/* Divider */}
         <div className="relative flex items-center justify-center mb-5">
           <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-slate-800" />
+            <div className="w-full border-t border-slate-700" />
           </div>
-          <span className="relative px-3 bg-slate-900 text-[11px] uppercase tracking-wider text-slate-500 font-medium">
+          <span className="relative px-3 bg-slate-900 text-[11px] uppercase tracking-wider text-slate-300 font-medium">
             or continue with email
           </span>
         </div>
@@ -238,60 +228,111 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
         {/* Email & Password Form */}
         <form onSubmit={handleEmailSubmit} className="space-y-4">
           <div>
-            <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
+            <label htmlFor="auth-email" className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
               Email Address
             </label>
             <input
+              id="auth-email"
               type="email"
               required
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@work.com"
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-amber-500/80 focus:ring-1 focus:ring-amber-500/80 transition"
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-500/80 focus:ring-1 focus:ring-amber-500/80 transition"
             />
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
+            <label htmlFor="auth-password" className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
               Password
             </label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              autoComplete={isSignUp ? "new-password" : "current-password"}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-amber-500/80 focus:ring-1 focus:ring-amber-500/80 transition"
-            />
+            <div className="relative">
+              <input
+                id="auth-password"
+                type={showPassword ? "text" : "password"}
+                required
+                minLength={6}
+                autoComplete={isSignUp ? "new-password" : "current-password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-3.5 pr-10 py-2.5 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-500/80 focus:ring-1 focus:ring-amber-500/80 transition"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                className="absolute inset-y-0 right-1.5 px-2 flex items-center text-slate-300 hover:text-white transition"
+              >
+                <EyeIcon visible={showPassword} />
+              </button>
+            </div>
+            {!isSignUp && (
+              <div className="mt-1.5 text-right">
+                <a
+                  href="/forgot-password"
+                  onClick={(e) => {
+                    if (onForgotPassword) {
+                      e.preventDefault();
+                      onForgotPassword();
+                    }
+                  }}
+                  className="text-xs font-medium text-amber-400 hover:text-amber-300 underline underline-offset-2"
+                >
+                  Forgot password?
+                </a>
+              </div>
+            )}
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-2 pt-1">
+          {isSignUp && (
+            <label className="flex items-start gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={consentChecked}
+                onChange={(e) => setConsentChecked(e.target.checked)}
+                className="mt-0.5 rounded border-slate-600 bg-slate-950 text-amber-500 accent-amber-500"
+              />
+              <span>
+                I consent to processing my email and uploaded resume for AI job matching under the{" "}
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal && onOpenLegal("privacy")}
+                  className="text-amber-400 hover:text-amber-300 underline"
+                >
+                  Privacy Policy
+                </button>{" "}
+                &amp;{" "}
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal && onOpenLegal("terms")}
+                  className="text-amber-400 hover:text-amber-300 underline"
+                >
+                  Terms
+                </button>.
+              </span>
+            </label>
+          )}
+
+          <div className="pt-1">
             <button
               type="submit"
               disabled={loading || oauthLoading !== null}
-              className="flex-1 py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold transition shadow-lg shadow-amber-500/20 active:scale-[0.99] flex items-center justify-center gap-1.5 min-h-[40px]"
+              className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 text-xs font-bold transition shadow-lg shadow-amber-500/20 active:scale-[0.99] flex items-center justify-center gap-2 min-h-[42px]"
             >
-              {loading ? "Verifying…" : isSignUp ? "Create Account" : "Sign In"}
+              {loading && <span className="animate-spin text-sm" aria-hidden="true">⟳</span>}
+              <span>
+                {loading
+                  ? isSignUp ? "Creating Account…" : "Signing In…"
+                  : isSignUp ? "Create Account" : "Sign In"}
+              </span>
             </button>
-            {!isSignUp && (
-              <button
-                type="button"
-                onClick={handleMagicLink}
-                disabled={loading || oauthLoading !== null}
-                className="py-2.5 px-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition min-h-[40px] text-center"
-                title="Log in without a password via email link"
-              >
-                ✉ Magic Link
-              </button>
-            )}
           </div>
         </form>
 
         {/* Toggle Sign In / Sign Up */}
-        <div className="mt-5 text-center text-xs text-slate-400">
+        <div className="mt-5 text-center text-xs text-slate-300">
           {isSignUp ? "Already have an account? " : "Don't have an account yet? "}
           <button
             type="button"
@@ -305,6 +346,18 @@ export default function AuthModal({ isOpen = true, isRequired = false, initialEr
             {isSignUp ? "Sign In" : "Create Account"}
           </button>
         </div>
+
+        {onOpenLegal && (
+          <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-center gap-3 text-[11px] text-slate-300">
+            <button type="button" onClick={() => onOpenLegal("privacy")} className="hover:text-amber-300 underline">
+              Privacy Policy
+            </button>
+            <span aria-hidden="true">·</span>
+            <button type="button" onClick={() => onOpenLegal("terms")} className="hover:text-amber-300 underline">
+              Terms of Service
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

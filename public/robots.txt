@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://ai-job-matcher-frontend-ten.vercel.app/sitemap.xml

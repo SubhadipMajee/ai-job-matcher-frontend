@@ -1,14 +1,23 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import axios from "axios";
 import { supabase } from "./supabase";
 import AuthModal from "./components/AuthModal";
-import KanbanTracker from "./components/KanbanTracker";
 import DiffViewer from "./components/DiffViewer";
-import DigestSettings from "./components/DigestSettings";
-import ApplyPackModal from "./components/ApplyPackModal";
 import InterviewPrepView from "./components/InterviewPrepView";
+import NotFoundView from "./components/NotFoundView";
+import CookieNotice from "./components/CookieNotice";
 import { countActiveApplications, createApplication as saveTrackerApplication, listApplications as listTrackerApplications } from "./utils/trackerStorage";
 import { DEFAULT_MIN_MATCH_SCORE } from "./utils/constants";
+import { setUnauthorizedHandler, notifyUnauthorized } from "./utils/apiClient";
+
+const KanbanTracker = lazy(() => import("./components/KanbanTracker"));
+const DigestSettings = lazy(() => import("./components/DigestSettings"));
+const ApplyPackModal = lazy(() => import("./components/ApplyPackModal"));
+const LegalModal = lazy(() => import("./components/LegalModal"));
+const FeedbackModal = lazy(() => import("./components/FeedbackModal"));
+const ReportJobModal = lazy(() => import("./components/ReportJobModal"));
+const ForgotPasswordView = lazy(() => import("./components/ForgotPasswordView"));
+const ResetPasswordView = lazy(() => import("./components/ResetPasswordView"));
 
 const isLocal = typeof window !== "undefined" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
 
@@ -163,11 +172,6 @@ Experience:
   ],
 };
 
-let onUnauthorizedHandler = null;
-export function setUnauthorizedHandler(fn) {
-  onUnauthorizedHandler = fn;
-}
-
 async function apiReq(method, path, data = null, customHeaders = {}, retries = 4, responseType = "json", options = {}) {
   const headers = { ...customHeaders };
   const { signal, timeout = 120000 } = options;
@@ -175,9 +179,7 @@ async function apiReq(method, path, data = null, customHeaders = {}, retries = 4
   if (!headers.Authorization) {
     const { data: { session } } = await supabase.auth.getSession();
     if (!session?.access_token) {
-      if (onUnauthorizedHandler) {
-        onUnauthorizedHandler("Please sign in to access this feature.");
-      }
+      notifyUnauthorized("Please sign in to access this feature.");
       const err = new Error("Authentication required");
       err.response = { status: 401, data: { detail: "Authentication required" } };
       throw err;
@@ -213,9 +215,7 @@ async function apiReq(method, path, data = null, customHeaders = {}, retries = 4
         }
         const status = err.response?.status;
         if (status === 401) {
-          if (onUnauthorizedHandler) {
-            onUnauthorizedHandler("Your session has expired. Please sign in again.");
-          }
+          notifyUnauthorized("Your session has expired. Please sign in again.");
           throw err;
         }
         const isGatewayError = status === 502 || status === 503 || status === 504;
@@ -252,6 +252,15 @@ async function apiReq(method, path, data = null, customHeaders = {}, retries = 4
 const apiPost = (path, data, customHeaders = {}, method = "POST", options = {}) =>
   apiReq(method, path, data, customHeaders, 4, "json", options);
 
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function renderFormattedResume(text) {
   if (!text) return "";
   const lines = text.split("\n");
@@ -262,21 +271,21 @@ function renderFormattedResume(text) {
     const line = lines[i];
     if (line.startsWith("## ")) {
       if (inList) { html += "</ul>"; inList = false; }
-      html += `<h2 class="text-xl font-bold text-amber-400 mt-4 mb-1">${line.slice(3).trim()}</h2>`;
+      html += `<h2 class="text-xl font-bold text-amber-400 mt-4 mb-1">${escapeHtml(line.slice(3).trim())}</h2>`;
       if (i + 1 < lines.length && !lines[i + 1].startsWith("#") && !lines[i + 1].startsWith("-") && lines[i + 1].trim()) {
         i++;
-        html += `<div class="text-xs text-slate-400 mb-4">${lines[i].trim()}</div>`;
+        html += `<div class="text-xs text-slate-400 mb-4">${escapeHtml(lines[i].trim())}</div>`;
       }
       continue;
     }
     if (line.startsWith("### ")) {
       if (inList) { html += "</ul>"; inList = false; }
-      html += `<h3 class="text-sm font-semibold text-white uppercase tracking-wider mt-4 mb-2 border-b border-slate-800 pb-1">${line.slice(4).trim()}</h3>`;
+      html += `<h3 class="text-sm font-semibold text-white uppercase tracking-wider mt-4 mb-2 border-b border-slate-800 pb-1">${escapeHtml(line.slice(4).trim())}</h3>`;
       continue;
     }
     if (line.match(/^\s*[-•*]\s/)) {
       if (!inList) { html += "<ul class='list-disc pl-5 space-y-1 text-xs text-slate-300 my-2'>"; inList = true; }
-      let content = line.replace(/^\s*[-•*]\s+/, "");
+      let content = escapeHtml(line.replace(/^\s*[-•*]\s+/, ""));
       content = content.replace(/\*\*(.+?)\*\*/g, "<strong class='text-white font-medium'>$1</strong>");
       content = content.replace(/\*(.+?)\*/g, "<em>$1</em>");
       html += `<li>${content}</li>`;
@@ -284,7 +293,9 @@ function renderFormattedResume(text) {
     }
     if (inList) { html += "</ul>"; inList = false; }
     if (!line.trim()) continue;
-    let processed = line.replace(/\*\*(.+?)\*\*/g, "<strong class='text-white font-medium'>$1</strong>").replace(/\*(.+?)\*/g, "<em>$1</em>");
+    let processed = escapeHtml(line)
+      .replace(/\*\*(.+?)\*\*/g, "<strong class='text-white font-medium'>$1</strong>")
+      .replace(/\*(.+?)\*/g, "<em>$1</em>");
     html += `<p class="text-xs text-slate-300 my-1">${processed}</p>`;
   }
   if (inList) html += "</ul>";
@@ -328,8 +339,30 @@ export default function App() {
   const [exportingFormat, setExportingFormat] = useState(null);
   const [tailorExportError, setTailorExportError] = useState("");
 
-  // Modals & Application Tracking
+  // Modals, Legal & Pagination
   const [activeApplyPack, setActiveApplyPack] = useState(null);
+  const [legalDoc, setLegalDoc] = useState(() => {
+    const p = typeof window !== "undefined" ? window.location.pathname.toLowerCase() : "/";
+    if (p === "/privacy") return "privacy";
+    if (p === "/terms") return "terms";
+    return null;
+  });
+  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
+  const [reportingJob, setReportingJob] = useState(null);
+  const [jobPage, setJobPage] = useState(1);
+  const [loadingMoreJobs, setLoadingMoreJobs] = useState(false);
+  const [hasMoreJobs, setHasMoreJobs] = useState(false);
+  const [routePath, setRoutePath] = useState(() =>
+    typeof window !== "undefined" ? window.location.pathname : "/"
+  );
+  const [passwordRecoveryReady, setPasswordRecoveryReady] = useState(false);
+
+  const navigateTo = (path) => {
+    if (typeof window !== "undefined" && window.location.pathname !== path) {
+      window.history.pushState(null, "", path);
+    }
+    setRoutePath(path);
+  };
   const [serverStatus, setServerStatus] = useState("");
   const [activePipelineCount, setActivePipelineCount] = useState(0);
   const [backendHealth, setBackendHealth] = useState("checking");
@@ -339,6 +372,8 @@ export default function App() {
   const [matchError, setMatchError] = useState(null);
   const fileInputRef = useRef(null);
   const analyzeAbortRef = useRef(null);
+  const resumeTextRef = useRef("");
+  resumeTextRef.current = resumeText;
 
   const setB = (k, v) => setBusy(p => ({ ...p, [k]: v }));
   const upd = (i, data) => setResults(p => ({ ...p, [i]: { ...p[i], ...data } }));
@@ -382,7 +417,7 @@ export default function App() {
   const handleLogout = async () => {
     try {
       await supabase.auth.signOut();
-    } catch (_) {
+    } catch {
       // Ignore signOut network errors and clear local session state anyway
     }
     setSession(null);
@@ -391,21 +426,37 @@ export default function App() {
     clearWorkspaceState();
   };
 
+  const handleDeleteAccount = async () => {
+    await apiReq("DELETE", "/account");
+    setLegalDoc(null);
+    await handleLogout();
+  };
+
   // Load Auth Session & Register Unauthorized Handler
   useEffect(() => {
     setUnauthorizedHandler(async (msg) => {
       try {
         await supabase.auth.signOut();
-      } catch (_) {}
+      } catch {
+        // Ignore signOut errors on forced logout
+      }
       setSession(null);
       setUser(null);
       setAuthError(msg || "Your session has expired. Please sign in again.");
       clearWorkspaceState();
     });
 
-    if (window.location.hash.includes("otp_expired")) {
+    const handlePopState = () => {
+      setRoutePath(window.location.pathname);
+    };
+    window.addEventListener("popstate", handlePopState);
+
+    if (
+      window.location.pathname.toLowerCase() !== "/reset-password" &&
+      window.location.hash.includes("otp_expired")
+    ) {
       window.history.replaceState(null, "", window.location.pathname);
-      setAuthError("Your login link has expired. Please request a new one or sign in.");
+      setAuthError("Your confirmation link has expired. Please sign in or request a new one.");
       setShowAuthModal(true);
     }
 
@@ -420,6 +471,9 @@ export default function App() {
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") {
+        setPasswordRecoveryReady(true);
+      }
       setSession(session);
       setUser(session?.user ?? null);
       setAuthLoading(false);
@@ -432,6 +486,7 @@ export default function App() {
     });
 
     return () => {
+      window.removeEventListener("popstate", handlePopState);
       setUnauthorizedHandler(null);
       subscription.unsubscribe();
       if (analyzeAbortRef.current) {
@@ -479,7 +534,7 @@ export default function App() {
   // Fetch Saved Resume & Active Pipeline Count if Logged In
   useEffect(() => {
     if (session?.access_token) {
-      if (!resumeText) {
+      if (!resumeTextRef.current) {
         apiReq("GET", "/resume", null, {
           Authorization: `Bearer ${session.access_token}`
         }).then(res => {
@@ -659,6 +714,8 @@ export default function App() {
       // Sort results by score descending
       const sortedJobs = [...rawJobs].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
       setJobs(sortedJobs);
+      setJobPage(1);
+      setHasMoreJobs(sortedJobs.length >= 5);
 
       // Immediately populate score and skill overlap for every job
       const initResults = {};
@@ -695,42 +752,60 @@ export default function App() {
     }
   };
 
-  const matchScore = async (job, i) => {
-    setB(`m${i}`, true);
-    clearErr(`m${i}`);
+  const loadMoreJobs = async () => {
+    if (loadingMoreJobs || !jobRole.trim()) return;
+    const nextPage = jobPage + 1;
+    setLoadingMoreJobs(true);
     try {
-      if (!resumeSkills || resumeSkills.length === 0) {
-        setErr(`m${i}`, "Upload and parse your resume first to extract skills.");
-        setB(`m${i}`, false);
+      const jf = new FormData();
+      jf.append("job_role", jobRole.trim());
+      jf.append("location", location);
+      jf.append("job_type", jobType);
+      jf.append("experience_level", experienceLevel);
+      jf.append("resume_skills", JSON.stringify(resumeSkills || []));
+      jf.append("page", String(nextPage));
+      const jr = await apiPost("/fetch-jobs", jf);
+      const nextJobs = jr.data?.jobs || [];
+      if (nextJobs.length === 0) {
+        setHasMoreJobs(false);
         return;
       }
-
-      let jSkills = results[i]?.job_skills;
-      if (!jSkills || jSkills.length === 0) {
-        const sf = new FormData();
-        sf.append("job_description", job.description || "");
-        const sr = await apiPost("/job-skills", sf);
-        jSkills = sr.data.job_skills || [];
-      }
-
-      const fd = new FormData();
-      fd.append("resume_skills", JSON.stringify(resumeSkills));
-      fd.append("job_skills", JSON.stringify(jSkills));
-      fd.append("job_description", job.description || "");
-      const res = await apiPost("/match", fd);
-      const score = res.data.score ?? res.data.match_score ?? 0;
-      upd(i, {
-        score,
-        matched_skills: res.data.matched_skills || [],
-        missing: res.data.missing_skills || [],
-        missing_skills: res.data.missing_skills || [],
-        job_skills: jSkills,
+      const existingIds = new Set(jobs.map(j => j.job_id || `${j.title}|${j.company}`.toLowerCase()));
+      const uniqueNew = nextJobs.filter(j => {
+        const key = j.job_id || `${j.title}|${j.company}`.toLowerCase();
+        return !existingIds.has(key);
       });
-      setExpanded(p => ({ ...p, [i]: true }));
-    } catch (e) {
-      setErr(`m${i}`, e.response?.data?.detail || e.message);
+      if (uniqueNew.length === 0) {
+        setHasMoreJobs(false);
+        return;
+      }
+      const startIndex = jobs.length;
+      setJobs(prev => [...prev, ...uniqueNew]);
+      setResults(prev => {
+        const copy = { ...prev };
+        uniqueNew.forEach((j, offset) => {
+          copy[startIndex + offset] = {
+            score: j.score,
+            matched_skills: j.matched_skills || [],
+            missing: j.missing_skills || [],
+            missing_skills: j.missing_skills || [],
+          };
+        });
+        return copy;
+      });
+      setJobPage(nextPage);
+      setHasMoreJobs(nextJobs.length >= 5);
+    } catch {
+      setHasMoreJobs(false);
+    } finally {
+      setLoadingMoreJobs(false);
     }
-    setB(`m${i}`, false);
+  };
+
+  const handleJobReported = (reportedJobId) => {
+    setJobs(prev =>
+      prev.filter(j => (j.job_id || `${j.title}|${j.company}`.toLowerCase().replace(/\s+/g, "-")) !== reportedJobId)
+    );
   };
 
   const semanticMatch = async (job, i) => {
@@ -993,6 +1068,39 @@ export default function App() {
         ? "Saved in cloud"
         : "";
 
+  const normalizedRoute = routePath.toLowerCase();
+  const knownRoutes = ["/", "/privacy", "/terms", "/forgot-password", "/reset-password"];
+  if (!knownRoutes.includes(normalizedRoute)) {
+    return (
+      <NotFoundView
+        onGoHome={() => navigateTo("/")}
+      />
+    );
+  }
+
+  if (normalizedRoute === "/forgot-password") {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#080C14]" />}>
+        <ForgotPasswordView onBackToSignIn={() => navigateTo("/")} />
+      </Suspense>
+    );
+  }
+
+  if (normalizedRoute === "/reset-password") {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#080C14]" />}>
+        <ResetPasswordView
+          isRecoveryReady={passwordRecoveryReady}
+          onGoToForgotPassword={() => navigateTo("/forgot-password")}
+          onResetComplete={() => {
+            setPasswordRecoveryReady(false);
+            navigateTo("/");
+          }}
+        />
+      </Suspense>
+    );
+  }
+
   if (authLoading) {
     return (
       <div className="min-h-screen bg-[#080C14] flex flex-col items-center justify-center gap-3 text-slate-300">
@@ -1013,6 +1121,8 @@ export default function App() {
           isOpen={true}
           isRequired={true}
           initialError={authError}
+          onOpenLegal={(doc) => setLegalDoc(doc)}
+          onForgotPassword={() => navigateTo("/forgot-password")}
           onAuthSuccess={(s) => {
             setSession(s);
             setUser(s?.user ?? null);
@@ -1020,6 +1130,15 @@ export default function App() {
             setShowAuthModal(false);
           }}
         />
+        <Suspense fallback={null}>
+          {legalDoc && (
+            <LegalModal
+              initialDoc={legalDoc}
+              onClose={() => setLegalDoc(null)}
+            />
+          )}
+        </Suspense>
+        <CookieNotice onOpenPrivacy={() => setLegalDoc("privacy")} />
       </div>
     );
   }
@@ -1195,6 +1314,26 @@ export default function App() {
               {loading ? "Scanning…" : "⚡ Quick Scan"}
             </button>
           </span>
+        </div>
+
+        <div className="mt-3 pt-3 border-t border-brand-border/70 px-1 flex flex-col gap-1.5 text-[11px] text-slate-400">
+          <button
+            type="button"
+            onClick={() => setShowFeedbackModal(true)}
+            className="text-left px-2 py-1.5 rounded-lg hover:bg-brand-surface hover:text-amber-300 transition flex items-center gap-1.5"
+          >
+            <span aria-hidden="true">💬</span>
+            <span>Feedback &amp; Support</span>
+          </button>
+          <div className="flex items-center gap-2 px-2 py-1 text-[10px]">
+            <button type="button" onClick={() => setLegalDoc("privacy")} className="hover:text-amber-300 underline">
+              Privacy &amp; Data
+            </button>
+            <span aria-hidden="true">·</span>
+            <button type="button" onClick={() => setLegalDoc("terms")} className="hover:text-amber-300 underline">
+              Terms
+            </button>
+          </div>
         </div>
       </nav>
 
@@ -1584,16 +1723,25 @@ export default function App() {
                                   )}
                                 </button>
 
-                                <div className="flex items-center gap-2">
-                                  <a
-                                    href={job.link}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="flex-1 sm:flex-none py-2 px-3.5 rounded-xl text-xs font-semibold bg-brand-surface hover:bg-slate-700 text-white border border-brand-border transition flex items-center justify-center gap-1.5 min-h-[38px]"
-                                  >
-                                    <span>Apply Direct</span>
-                                    <span>↗</span>
-                                  </a>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  {job.has_valid_link !== false && job.link && job.link !== "#" ? (
+                                    <a
+                                      href={job.link}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="flex-1 sm:flex-none py-2 px-3.5 rounded-xl text-xs font-semibold bg-brand-surface hover:bg-slate-700 text-white border border-brand-border transition flex items-center justify-center gap-1.5 min-h-[38px]"
+                                    >
+                                      <span>Apply Direct</span>
+                                      <span>↗</span>
+                                    </a>
+                                  ) : (
+                                    <span
+                                      title="Original employer apply URL was missing or invalid"
+                                      className="flex-1 sm:flex-none py-2 px-3.5 rounded-xl text-xs font-medium bg-brand-surface/50 text-slate-500 border border-brand-border/60 flex items-center justify-center gap-1.5 min-h-[38px] cursor-not-allowed"
+                                    >
+                                      Link Unavailable
+                                    </span>
+                                  )}
 
                                   <button
                                     type="button"
@@ -1607,6 +1755,16 @@ export default function App() {
                                     }`}
                                   >
                                     {busy[`tr${i}`] ? "Saving…" : r?.tracked ? "✓ Saved to Tracker" : "📌 Save to Tracker"}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => setReportingJob(job)}
+                                    title="Flag expired, broken, or scam listing"
+                                    aria-label={`Report ${job.title} at ${job.company}`}
+                                    className="py-2 px-2.5 rounded-xl text-xs font-medium bg-brand-surface hover:bg-rose-500/10 text-slate-400 hover:text-rose-300 border border-brand-border hover:border-rose-500/30 transition min-h-[38px]"
+                                  >
+                                    🚩
                                   </button>
                                 </div>
                               </div>
@@ -1917,6 +2075,19 @@ export default function App() {
                       );
                     })}
                   </div>
+
+                  {hasMoreJobs && (
+                    <div className="flex justify-center pt-2">
+                      <button
+                        type="button"
+                        onClick={loadMoreJobs}
+                        disabled={loadingMoreJobs}
+                        className="px-5 py-2.5 rounded-xl bg-brand-surface hover:bg-slate-800 border border-brand-border text-xs font-semibold text-amber-300 transition disabled:opacity-50 min-h-[44px]"
+                      >
+                        {loadingMoreJobs ? "Loading more…" : `Load More Jobs (Page ${jobPage + 1})`}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1991,6 +2162,19 @@ export default function App() {
                       </div>
                     ))}
                   </div>
+
+                  {hasMoreJobs && (
+                    <div className="flex justify-center pt-2">
+                      <button
+                        type="button"
+                        onClick={loadMoreJobs}
+                        disabled={loadingMoreJobs}
+                        className="px-5 py-2.5 rounded-xl bg-brand-surface hover:bg-slate-800 border border-brand-border text-xs font-semibold text-amber-300 transition disabled:opacity-50 min-h-[44px]"
+                      >
+                        {loadingMoreJobs ? "Loading more…" : `Load More Jobs (Page ${jobPage + 1})`}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
               </section>
@@ -2081,13 +2265,15 @@ export default function App() {
 
           {/* ── TAB 3: KANBAN ── */}
           {activeTab === "tracker" && (
-            <KanbanTracker
-              token={session?.access_token}
-              apiPost={apiPost}
-              resumeText={resumeText}
-              onRequireAuth={() => setShowAuthModal(true)}
-              onCountChange={setActivePipelineCount}
-            />
+            <Suspense fallback={<div className="surface-card p-6 text-xs text-slate-400">Loading Kanban Tracker…</div>}>
+              <KanbanTracker
+                token={session?.access_token}
+                apiPost={apiPost}
+                resumeText={resumeText}
+                onRequireAuth={() => setShowAuthModal(true)}
+                onCountChange={setActivePipelineCount}
+              />
+            </Suspense>
           )}
 
           {/* ── TAB 4: DIGEST ── */}
@@ -2097,16 +2283,33 @@ export default function App() {
                 <h1 className="text-lg sm:text-xl font-serif text-white font-medium tracking-tight">Daily Digest</h1>
                 <p className="text-xs text-slate-300 mt-0.5">Configure automated daily job alerts delivered to your inbox.</p>
               </div>
-              <DigestSettings
-                userEmail={user?.email}
-                resumeSkills={resumeSkills}
-                resumeFileName={file ? file.name : resumeMeta?.name ? resumeMeta.name : resumeText ? "Cloud Resume" : ""}
-                token={session?.access_token}
-                apiPost={apiPost}
-                onGoToMatcher={() => setActiveTab("find")}
-              />
+              <Suspense fallback={<div className="surface-card p-6 text-xs text-slate-400">Loading Digest Settings…</div>}>
+                <DigestSettings
+                  userEmail={user?.email}
+                  resumeSkills={resumeSkills}
+                  resumeFileName={file ? file.name : resumeMeta?.name ? resumeMeta.name : resumeText ? "Cloud Resume" : ""}
+                  token={session?.access_token}
+                  apiPost={apiPost}
+                  onGoToMatcher={() => setActiveTab("find")}
+                />
+              </Suspense>
             </div>
           )}
+
+          {/* Mobile Legal & Feedback Footer */}
+          <footer className="lg:hidden flex flex-wrap items-center justify-center gap-3 pt-2 text-[11px] text-slate-400">
+            <button type="button" onClick={() => setShowFeedbackModal(true)} className="hover:text-amber-300 underline">
+              Feedback &amp; Support
+            </button>
+            <span aria-hidden="true">·</span>
+            <button type="button" onClick={() => setLegalDoc("privacy")} className="hover:text-amber-300 underline">
+              Privacy &amp; Data
+            </button>
+            <span aria-hidden="true">·</span>
+            <button type="button" onClick={() => setLegalDoc("terms")} className="hover:text-amber-300 underline">
+              Terms
+            </button>
+          </footer>
 
           <div className="h-20 lg:h-6" />
         </div>
@@ -2146,6 +2349,11 @@ export default function App() {
           isOpen={showAuthModal}
           onClose={() => setShowAuthModal(false)}
           onSuccess={() => setShowAuthModal(false)}
+          onOpenLegal={(doc) => setLegalDoc(doc)}
+          onForgotPassword={() => {
+            setShowAuthModal(false);
+            navigateTo("/forgot-password");
+          }}
           onAuthSuccess={(s) => {
             setSession(s);
             setUser(s?.user);
@@ -2154,14 +2362,43 @@ export default function App() {
         />
       )}
 
-      {/* Apply Pack Modal */}
-      {activeApplyPack && (
-        <ApplyPackModal
-          pack={activeApplyPack}
-          onClose={() => setActiveApplyPack(null)}
-          onExportResume={handleExportResume}
-        />
-      )}
+      {/* Lazy Modals */}
+      <Suspense fallback={null}>
+        {activeApplyPack && (
+          <ApplyPackModal
+            pack={activeApplyPack}
+            onClose={() => setActiveApplyPack(null)}
+            onExportResume={handleExportResume}
+          />
+        )}
+
+        {legalDoc && (
+          <LegalModal
+            initialDoc={legalDoc}
+            user={user}
+            onDeleteAccount={handleDeleteAccount}
+            onClose={() => setLegalDoc(null)}
+          />
+        )}
+
+        {showFeedbackModal && (
+          <FeedbackModal
+            apiPost={apiPost}
+            onClose={() => setShowFeedbackModal(false)}
+          />
+        )}
+
+        {reportingJob && (
+          <ReportJobModal
+            job={reportingJob}
+            apiPost={apiPost}
+            onReported={handleJobReported}
+            onClose={() => setReportingJob(null)}
+          />
+        )}
+      </Suspense>
+
+      <CookieNotice onOpenPrivacy={() => setLegalDoc("privacy")} />
     </div>
   );
 }
